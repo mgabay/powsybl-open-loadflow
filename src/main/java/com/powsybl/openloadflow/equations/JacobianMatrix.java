@@ -18,6 +18,8 @@ import gnu.trove.list.array.TIntArrayList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Iterator;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -28,8 +30,13 @@ import static com.powsybl.openloadflow.util.Markers.PERFORMANCE_MARKER;
  * The derivatives of an equation system. The matrix is built for any shape, but {@link #solve} and
  * {@link #solveTransposed} go through an LU decomposition, which exists only for a square system.
  * On any other shape they throw.
+ * <p>
+ * When the structure is preserved (opt-in), a structure made of a subset of the equations and variables of the
+ * reference structure is solved with the matrix and LU decomposition of the reference structure (see
+ * {@link #JacobianMatrix(EquationSystem, MatrixFactory, boolean, boolean)}).
  *
  * @author Geoffroy Jamgotchian {@literal <geoffroy.jamgotchian at rte-france.com>}
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
 public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Quantity>
         implements EquationSystemIndexListener<V, E>, StateVectorListener, AutoCloseable {
@@ -67,6 +74,100 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private MatrixStructure referenceStructure;
 
+    // Structure preservation (opt-in). When the structure changes into a subset of the reference one (equations and
+    // variables removed, for instance the ones of buses lost by a contingency, nothing added), the matrix of the
+    // reference structure is kept as a physical layout: each remaining equation and variable keeps the column and row
+    // it has in the reference structure, and each removed equation (dead column) is paired with a removed variable
+    // (dead row) on an element of the reference structure, which gets the value 1, all the other elements of dead
+    // columns and rows being exactly 0. The physical matrix is then a permutation of diag(J, I), where J is the matrix
+    // of the current structure: eliminating a unit pivot whose row and column are otherwise exactly zero changes no
+    // other element, also in floating point (0 * x = 0 and a - 0 = a for finite values), so the solution of the
+    // current structure is the one of J alone for the same pivot sequence, and the LU decomposition of the reference
+    // structure can be re-factorized with update(false), reusing its symbolic analysis instead of a full decomposition.
+    // Pivots are chosen again for the new values; the pivot sequence may differ from a full decomposition of J (with
+    // KLU, the ordering is the one of the reference structure), which changes results at rounding level only.
+    // Right-hand sides and solutions are copied between the logical (current structure) and physical (reference
+    // structure) numberings, with zeros in the right-hand side slots of dead columns or rows.
+    private final boolean preserveStructure;
+
+    private LayoutMapping mapping; // current structure mapped onto the reference one, null if identical or not mapped
+
+    private LayoutMismatch layoutMismatch; // why the current structure is not mapped onto the reference one, null if it is or if not tried
+
+    private double[] workVector; // physical right-hand side of vector solves, reused
+
+    private ByteBuffer workBuffer; // physical right-hand sides of matrix solves (blocks of columns), reused
+
+    /**
+     * Maximum number of values of a block of physical right-hand sides (8 MB), so that the memory needed to solve with
+     * a mapped structure is bounded whatever the number of right-hand sides (sensitivity analyses can solve for a
+     * number of right-hand sides limited only by the maximum size of a dense matrix).
+     */
+    private static final int MAX_WORK_BLOCK_VALUE_COUNT = 1 << 20;
+
+    /**
+     * Reasons why a structure is not mapped onto the layout of the reference structure, in the order they are checked.
+     */
+    enum LayoutMismatch {
+        NOT_SQUARE, // the current or the reference structure is not square: no LU decomposition
+        EQUATION_ADDED, // an equation is not in the reference structure
+        VARIABLE_ADDED, // a variable is not in the reference structure
+        UNPAIRABLE, // removed equations and variables cannot be paired on elements of the reference structure
+        ELEMENT_OUTSIDE_REFERENCE, // a derivative is not an element of the reference structure (e.g. a recreated equation)
+    }
+
+    /**
+     * Keys identifying the equation of each column and the variable of each row of a structure, independently of the
+     * column and row numbers, which change with the structure.
+     */
+    private static final class StructureKeys {
+
+        private final long[] columnKeys;
+
+        private final long[] pairedRowKeys; // key of the variable naturally paired with the equation of each column, or JacobianReferenceLayout.NO_KEY
+
+        private final long[] rowKeys;
+
+        private StructureKeys(int rowCount, int columnCount) {
+            columnKeys = new long[columnCount];
+            pairedRowKeys = new long[columnCount];
+            rowKeys = new long[rowCount];
+        }
+    }
+
+    /**
+     * Mapping of the current structure onto the layout of the reference structure.
+     */
+    private static final class LayoutMapping {
+
+        private final int size; // physical size, the one of the reference structure
+
+        private final int[] columnMap; // physical column of each logical column
+
+        private final int[] rowMap; // physical row of each logical row
+
+        private final int[] deadColumns;
+
+        private final int[] deadRows;
+
+        private final int[] pairElementIndexes; // element of each unit pivot pairing a dead column with a dead row
+
+        private LayoutMapping(int size, int[] columnMap, int[] rowMap, int[] deadColumns, int[] deadRows, int[] pairElementIndexes) {
+            this.size = size;
+            this.columnMap = columnMap;
+            this.rowMap = rowMap;
+            this.deadColumns = deadColumns;
+            this.deadRows = deadRows;
+            this.pairElementIndexes = pairElementIndexes;
+        }
+
+        private void addUnitPivots(Matrix matrix) {
+            for (int elementIndex : pairElementIndexes) {
+                matrix.addAtIndex(elementIndex, 1);
+            }
+        }
+    }
+
     /**
      * Exact record of how {@link #initDer()} has built a matrix: the sequence of (row, column) insertions and the
      * element indexes returned by the matrix. Matrices created by the same factory with the same dimensions and the
@@ -85,6 +186,10 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         private final TIntArrayList columns;
 
         private final TIntArrayList elementIndexes;
+
+        private StructureKeys keys; // recorded when the structure is preserved, null otherwise
+
+        private JacobianReferenceLayout layout; // built at the first use of this structure as a reference layout
 
         private MatrixStructure(int rowCount, int columnCount, int estimatedValueCount) {
             this.rowCount = rowCount;
@@ -108,6 +213,13 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                     && columns.equals(other.columns)
                     && elementIndexes.equals(other.elementIndexes);
         }
+
+        private JacobianReferenceLayout getLayout() {
+            if (layout == null) {
+                layout = new JacobianReferenceLayout(columnCount, keys.columnKeys, keys.pairedRowKeys, keys.rowKeys, rows, columns, elementIndexes);
+            }
+            return layout;
+        }
     }
 
     protected enum Status {
@@ -119,12 +231,28 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private Status status = Status.STRUCTURE_INVALID;
 
-    public JacobianMatrix(EquationSystem<V, E> equationSystem, MatrixFactory matrixFactory, boolean invalidateValuesWhenStateUpdate) {
+    /**
+     * @param invalidateValuesWhenStateUpdate whether derivatives depend on the state (false for a linear system)
+     * @param preserveStructure whether a structure made of a subset of the equations and variables of the reference
+     *                          structure (see {@link #useCurrentStructureAsReference()}) is solved with the matrix and
+     *                          LU decomposition of the reference structure, re-factorized without a new symbolic
+     *                          analysis. Solutions differ at rounding level from the ones of a full decomposition, and
+     *                          {@link #getMatrix()} is then not available, as the matrix is the reference one. As the
+     *                          equations cache the element index of each of their derivatives in the matrix, no other
+     *                          Jacobian matrix may evaluate the derivatives of the same equation system.
+     */
+    public JacobianMatrix(EquationSystem<V, E> equationSystem, MatrixFactory matrixFactory, boolean invalidateValuesWhenStateUpdate,
+                          boolean preserveStructure) {
         this.equationSystem = Objects.requireNonNull(equationSystem);
         this.matrixFactory = Objects.requireNonNull(matrixFactory);
         this.invalidateValuesWhenStateUpdate = invalidateValuesWhenStateUpdate;
+        this.preserveStructure = preserveStructure;
         equationSystem.getIndex().addListener(this);
         equationSystem.getStateVector().addListener(this);
+    }
+
+    public JacobianMatrix(EquationSystem<V, E> equationSystem, MatrixFactory matrixFactory, boolean invalidateValuesWhenStateUpdate) {
+        this(equationSystem, matrixFactory, invalidateValuesWhenStateUpdate, false);
     }
 
     public JacobianMatrix(EquationSystem<V, E> equationSystem, MatrixFactory matrixFactory) {
@@ -246,12 +374,29 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     }
 
     /**
-     * Builds the matrix of the current structure.
-     *
-     * @return true if the structure is identical to the reference one, whose matrix and LU decomposition become the
-     * current ones: their values then have to be refilled and the LU decomposition re-factorized with update(false).
+     * What the LU decomposition needs after the matrix of a new structure has been initialized.
      */
-    private boolean initMatrix() {
+    private enum MatrixInit {
+        NEW_MATRIX, // a new matrix, decomposed at the next solve
+        REFERENCE_MATRIX, // the reference matrix (identical structure), whose values have to be refilled and re-factorized
+        MAPPED_REFERENCE_MATRIX, // the reference matrix, filled with the mapped structure, whose values have to be re-factorized
+    }
+
+    private void useReferenceAsCurrent() {
+        matrix = referenceMatrix;
+        lu = referenceLu;
+        structure = referenceStructure;
+        referenceMatrix = null;
+        referenceLu = null;
+        referenceStructure = null;
+        currentIsReference = true;
+    }
+
+    /**
+     * Builds the matrix of the current structure, or reuses the reference one if the structure is identical to the
+     * reference one or, when the structure is preserved, if it can be mapped onto it.
+     */
+    private MatrixInit initMatrix() {
         if (currentIsReference) {
             // keep the reference matrix and LU decomposition for a later reuse
             referenceMatrix = matrix;
@@ -262,32 +407,40 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         } else {
             clearLu();
         }
+        mapping = null;
+        layoutMismatch = null;
+
+        // a reference chosen while the structure was invalid has to be the structure built now, not a mapped one
+        if (preserveStructure && referenceStructure != null && !nextStructureIsReference) {
+            layoutMismatch = mapOntoReferenceLayout();
+            if (layoutMismatch == null) {
+                return MatrixInit.MAPPED_REFERENCE_MATRIX;
+            }
+            LOGGER.debug("Jacobian matrix structure not mapped onto the reference one: {}", layoutMismatch);
+        }
 
         structure = null; // left null by subclasses building their own matrix: no reuse for them
         initDer();
         boolean becomesReference = nextStructureIsReference;
         nextStructureIsReference = false;
         if (structure == null) {
-            return false;
+            return MatrixInit.NEW_MATRIX;
+        }
+        if (preserveStructure) {
+            structure.keys = computeStructureKeys(structure.rowCount, structure.columnCount);
         }
 
         if (referenceStructure == null) {
             // no reference yet: the first structure built becomes the reference one
             currentIsReference = true;
-            return false;
+            return MatrixInit.NEW_MATRIX;
         }
 
         if (structure.isSameAs(referenceStructure)) {
             // the matrix just built is dropped, the element indexes cached by the equations are valid for the
             // reference matrix (checked by the structure comparison)
-            matrix = referenceMatrix;
-            lu = referenceLu;
-            structure = referenceStructure;
-            referenceMatrix = null;
-            referenceLu = null;
-            referenceStructure = null;
-            currentIsReference = true;
-            return true;
+            useReferenceAsCurrent();
+            return MatrixInit.REFERENCE_MATRIX;
         }
 
         if (becomesReference) {
@@ -295,7 +448,173 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             releaseReference();
             currentIsReference = true;
         }
-        return false;
+        return MatrixInit.NEW_MATRIX;
+    }
+
+    private static long equationKey(Enum<?> type, int elementNum, boolean inArray) {
+        // an equation array and single equations could have the same type
+        return ((long) (2 * type.ordinal() + (inArray ? 1 : 0)) << 32) | (elementNum & 0xFFFFFFFFL);
+    }
+
+    private static long variableKey(Enum<?> type, int elementNum) {
+        return ((long) type.ordinal() << 32) | (elementNum & 0xFFFFFFFFL);
+    }
+
+    private long pairedVariableKey(E equationType, int elementNum) {
+        V variableType = getPairedVariableType(equationType);
+        return variableType != null ? variableKey(variableType, elementNum) : JacobianReferenceLayout.NO_KEY;
+    }
+
+    /**
+     * Type of the variable naturally paired with an equation of the given type and the same element when both are
+     * removed from the structure: the variable the equation determines, such as the voltage angle for the active power
+     * balance of a bus. Only a preference for the pairing of removed equations and variables when the structure is
+     * preserved, which pairs them anyway when no natural pair exists.
+     *
+     * @return the variable type, or null if none
+     */
+    protected V getPairedVariableType(E equationType) {
+        return null;
+    }
+
+    private StructureKeys computeStructureKeys(int rowCount, int columnCount) {
+        EquationSystemIndex<V, E> index = equationSystem.getIndex();
+        StructureKeys keys = new StructureKeys(rowCount, columnCount);
+        for (SingleEquation<V, E> eq : index.getSortedSingleEquationsToSolve()) {
+            keys.columnKeys[eq.getColumn()] = equationKey(eq.getType(), eq.getElementNum(), false);
+            keys.pairedRowKeys[eq.getColumn()] = pairedVariableKey(eq.getType(), eq.getElementNum());
+        }
+        for (EquationArray<V, E> eqArray : index.getSortedEquationArraysToSolve()) {
+            for (int elementNum = 0; elementNum < eqArray.getElementCount(); elementNum++) {
+                if (eqArray.isElementActive(elementNum)) {
+                    int column = eqArray.getElementNumToColumn(elementNum);
+                    keys.columnKeys[column] = equationKey(eqArray.getType(), elementNum, true);
+                    keys.pairedRowKeys[column] = pairedVariableKey(eqArray.getType(), elementNum);
+                }
+            }
+        }
+        for (Variable<V> variable : index.getSortedVariablesToFind()) {
+            keys.rowKeys[variable.getRow()] = variableKey(variable.getType(), variable.getElementNum());
+        }
+        return keys;
+    }
+
+    /**
+     * Maps the current structure onto the layout of the reference structure: each equation and variable takes the
+     * column and row it has in the reference structure, dead columns and rows are paired, and the reference matrix is
+     * filled with the derivatives of the current structure (the equations caching their element in the reference
+     * matrix) and the unit pivots of the pairs. All the other elements of the reference matrix are zero, in particular
+     * the other elements of dead columns (no equation is mapped onto them) and of dead rows (no derivative with
+     * respect to a variable out of the structure). The structure of the reference matrix never changes, which a sparse
+     * LU decomposition requires to reuse its symbolic analysis.
+     *
+     * @return null if the current structure is mapped onto the reference one, which then becomes the current one,
+     * otherwise the reason why it cannot be, the reference being kept
+     */
+    private LayoutMismatch mapOntoReferenceLayout() {
+        EquationSystemIndex<V, E> index = equationSystem.getIndex();
+        int rowCount = index.getRowCount();
+        int columnCount = index.getColumnCount();
+        if (rowCount != columnCount || referenceStructure.rowCount != referenceStructure.columnCount) {
+            return LayoutMismatch.NOT_SQUARE;
+        }
+        JacobianReferenceLayout referenceLayout = referenceStructure.getLayout();
+        int size = referenceLayout.getSize();
+        StructureKeys keys = computeStructureKeys(rowCount, columnCount);
+
+        // equations and variables keep the column and row they have in the reference structure
+        boolean identity = columnCount == size;
+        int[] columnMap = new int[columnCount];
+        boolean[] liveColumns = new boolean[size];
+        for (int column = 0; column < columnCount; column++) {
+            int physicalColumn = referenceLayout.getColumn(keys.columnKeys[column]);
+            if (physicalColumn == -1) {
+                return LayoutMismatch.EQUATION_ADDED;
+            }
+            columnMap[column] = physicalColumn;
+            liveColumns[physicalColumn] = true;
+            identity &= physicalColumn == column;
+        }
+        int[] rowMap = new int[rowCount];
+        boolean[] liveRows = new boolean[size];
+        for (int row = 0; row < rowCount; row++) {
+            int physicalRow = referenceLayout.getRow(keys.rowKeys[row]);
+            if (physicalRow == -1) {
+                return LayoutMismatch.VARIABLE_ADDED;
+            }
+            rowMap[row] = physicalRow;
+            liveRows[physicalRow] = true;
+            identity &= physicalRow == row;
+        }
+
+        // pairing of dead columns and dead rows (as many of each, both structures being square)
+        int deadCount = size - columnCount;
+        int[] deadColumns = new int[deadCount];
+        int[] deadRows = new int[deadCount];
+        int[] deadRowPositions = new int[size];
+        int deadColumnCount = 0;
+        int deadRowCount = 0;
+        for (int i = 0; i < size; i++) {
+            if (!liveColumns[i]) {
+                deadColumns[deadColumnCount++] = i;
+            }
+            deadRowPositions[i] = liveRows[i] ? -1 : deadRowCount;
+            if (!liveRows[i]) {
+                deadRows[deadRowCount++] = i;
+            }
+        }
+        int[] pairElementIndexes = referenceLayout.pairDeadSlots(deadColumns, deadRowPositions, deadRowCount);
+        if (pairElementIndexes == null) {
+            return LayoutMismatch.UNPAIRABLE;
+        }
+
+        if (!fillReferenceMatrix(referenceLayout, columnMap, rowMap)) {
+            // the element indexes cached by the equations are not valid: they are all set again by the new matrix
+            return LayoutMismatch.ELEMENT_OUTSIDE_REFERENCE;
+        }
+        useReferenceAsCurrent();
+        if (!identity) {
+            mapping = new LayoutMapping(size, columnMap, rowMap, deadColumns, deadRows, pairElementIndexes);
+            mapping.addUnitPivots(matrix);
+        }
+        return null;
+    }
+
+    /**
+     * Fills the reference matrix with the derivatives of the current structure, each one at its element of the
+     * reference structure, which the equations cache as their matrix element index. A single pass over the
+     * derivatives, which both checks that the structure fits in the reference one and gives the values.
+     *
+     * @return false if a derivative is not an element of the reference structure
+     */
+    private boolean fillReferenceMatrix(JacobianReferenceLayout referenceLayout, int[] columnMap, int[] rowMap) {
+        Matrix m = referenceMatrix;
+        m.reset();
+        boolean[] inReference = {true};
+        for (SingleEquation<V, E> eq : equationSystem.getIndex().getSortedSingleEquationsToSolve()) {
+            int physicalColumn = columnMap[eq.getColumn()];
+            eq.der((variable, value, matrixElementIndex) -> {
+                int elementIndex = referenceLayout.findElementIndex(rowMap[variable.getRow()], physicalColumn);
+                if (elementIndex != -1) {
+                    m.addAtIndex(elementIndex, value);
+                } else {
+                    inReference[0] = false;
+                }
+                return elementIndex;
+            });
+        }
+        for (EquationArray<V, E> eqArray : equationSystem.getIndex().getSortedEquationArraysToSolve()) {
+            eqArray.der((column, row, value, matrixElementIndex) -> {
+                int elementIndex = referenceLayout.findElementIndex(rowMap[row], columnMap[column]);
+                if (elementIndex != -1) {
+                    m.addAtIndex(elementIndex, value);
+                } else {
+                    inReference[0] = false;
+                }
+                return elementIndex;
+            });
+        }
+        return inReference[0];
     }
 
     /**
@@ -309,6 +628,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      * as the state vector may not have been resized for the new structure yet (solvers do it at the start of their
      * run): the structure built at the next update, which is the current one unless the equation system changes
      * again before, becomes the reference one.
+     * <p>
+     * When the structure is preserved and the current structure is mapped onto the reference one, the reference one
+     * is kept: it contains the current one.
      */
     public void useCurrentStructureAsReference() {
         if (status == Status.STRUCTURE_INVALID) {
@@ -335,6 +657,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 matrix.addAtIndex(matrixElementIndex, value);
                 return matrixElementIndex; // don't change element index
             });
+        }
+        if (mapping != null) {
+            mapping.addUnitPivots(matrix);
         }
 
         LOGGER.debug(PERFORMANCE_MARKER, "Jacobian matrix values updated in {} us", stopwatch.elapsed(TimeUnit.MICROSECONDS));
@@ -374,10 +699,14 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         if (status != Status.VALID) {
             switch (status) {
                 case STRUCTURE_INVALID:
-                    if (initMatrix()) {
-                        // never update(true): pivots chosen for other values must not be reused. On failure, the
-                        // status stays invalid and the next update goes through this path again
+                    // when the reference matrix is reused, never update(true): pivots chosen for other values (and for
+                    // another structure when mapped) must not be reused. On failure, the status stays invalid and the
+                    // next update goes through this path again
+                    MatrixInit matrixInit = initMatrix();
+                    if (matrixInit == MatrixInit.REFERENCE_MATRIX) {
                         updateValues(false);
+                    } else if (matrixInit == MatrixInit.MAPPED_REFERENCE_MATRIX) {
+                        updateLu(false);
                     }
                     break;
 
@@ -396,8 +725,15 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         }
     }
 
+    /**
+     * @throws IllegalStateException if the structure is preserved and the current structure is mapped onto the
+     * reference one: the matrix is then the one of the reference structure
+     */
     public Matrix getMatrix() {
         update();
+        if (mapping != null) {
+            throw new IllegalStateException("The Jacobian matrix of the current structure is mapped onto the one of the reference structure");
+        }
         return matrix;
     }
 
@@ -418,7 +754,8 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private LUDecomposition getLUDecomposition() {
         checkSquare();
-        Matrix m = getMatrix();
+        update();
+        Matrix m = matrix;
         if (lu == null) {
             Stopwatch stopwatch = Stopwatch.createStarted();
 
@@ -431,22 +768,141 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     /** Requires a square equation system. */
     public void solve(double[] b) {
-        getLUDecomposition().solve(b);
+        LUDecomposition decomposition = getLUDecomposition();
+        if (mapping == null) {
+            decomposition.solve(b);
+        } else {
+            solveMapped(decomposition, b, false);
+        }
     }
 
     /** Requires a square equation system. */
     public void solveTransposed(double[] b) {
-        getLUDecomposition().solveTransposed(b);
+        LUDecomposition decomposition = getLUDecomposition();
+        if (mapping == null) {
+            decomposition.solveTransposed(b);
+        } else {
+            solveMapped(decomposition, b, true);
+        }
     }
 
     /** Requires a square equation system. */
     public void solve(DenseMatrix b) {
-        getLUDecomposition().solve(b);
+        LUDecomposition decomposition = getLUDecomposition();
+        if (mapping == null) {
+            decomposition.solve(b);
+        } else {
+            solveMapped(decomposition, b, false);
+        }
     }
 
     /** Requires a square equation system. */
     public void solveTransposed(DenseMatrix b) {
-        getLUDecomposition().solveTransposed(b);
+        LUDecomposition decomposition = getLUDecomposition();
+        if (mapping == null) {
+            decomposition.solveTransposed(b);
+        } else {
+            solveMapped(decomposition, b, true);
+        }
+    }
+
+    // The matrix is J^T (rows are variables, columns are equations): a transposed solve takes a right-hand side indexed
+    // by equations and gives a solution indexed by variables, a solve the other way around.
+
+    private static void checkRightHandSideSize(int size, int expectedSize) {
+        if (size != expectedSize) {
+            throw new IllegalArgumentException("Incorrect right-hand side size: " + size + ", expected " + expectedSize);
+        }
+    }
+
+    /**
+     * Solves with the mapped physical matrix: the right-hand side is copied to its physical slots, with zeros in the
+     * dead ones, and the solution is copied from its physical slots, the dead ones being ignored. Any finite value in
+     * dead slots would give the same solution in the live ones; zeros give zero dead solutions and avoid propagating
+     * stale non-finite values (0 * NaN is not 0).
+     */
+    private void solveMapped(LUDecomposition decomposition, double[] b, boolean transposed) {
+        int[] rhsMap = transposed ? mapping.columnMap : mapping.rowMap;
+        int[] deadRhsSlots = transposed ? mapping.deadColumns : mapping.deadRows;
+        int[] solutionMap = transposed ? mapping.rowMap : mapping.columnMap;
+        checkRightHandSideSize(b.length, rhsMap.length);
+        if (workVector == null || workVector.length != mapping.size) {
+            workVector = new double[mapping.size];
+        }
+        double[] x = workVector;
+        for (int slot : deadRhsSlots) {
+            x[slot] = 0;
+        }
+        for (int i = 0; i < rhsMap.length; i++) {
+            x[rhsMap[i]] = b[i];
+        }
+        if (transposed) {
+            decomposition.solveTransposed(x);
+        } else {
+            decomposition.solve(x);
+        }
+        for (int i = 0; i < solutionMap.length; i++) {
+            b[i] = x[solutionMap[i]];
+        }
+    }
+
+    /**
+     * Solves a matrix of right-hand sides with the mapped physical matrix, by blocks of columns so that the memory
+     * needed for the physical right-hand sides is bounded. Columns are evenly split between blocks, the last block
+     * being padded with zero columns, so that at most one padding column per block is solved for nothing.
+     */
+    private void solveMapped(LUDecomposition decomposition, DenseMatrix b, boolean transposed) {
+        int[] rhsMap = transposed ? mapping.columnMap : mapping.rowMap;
+        int[] deadRhsSlots = transposed ? mapping.deadColumns : mapping.deadRows;
+        int[] solutionMap = transposed ? mapping.rowMap : mapping.columnMap;
+        checkRightHandSideSize(b.getRowCount(), rhsMap.length);
+        int columnCount = b.getColumnCount();
+        if (columnCount == 0) {
+            return;
+        }
+        int size = mapping.size;
+        int blockCount = Math.ceilDiv(columnCount, Math.max(1, MAX_WORK_BLOCK_VALUE_COUNT / size));
+        int blockColumnCount = Math.ceilDiv(columnCount, blockCount);
+        DenseMatrix x = createWorkMatrix(size, blockColumnCount);
+        for (int firstColumn = 0; firstColumn < columnCount; firstColumn += blockColumnCount) {
+            int blockColumnUsed = Math.min(blockColumnCount, columnCount - firstColumn);
+            for (int j = 0; j < blockColumnUsed; j++) {
+                for (int slot : deadRhsSlots) {
+                    x.set(slot, j, 0);
+                }
+                for (int i = 0; i < rhsMap.length; i++) {
+                    x.set(rhsMap[i], j, b.get(i, firstColumn + j));
+                }
+            }
+            for (int j = blockColumnUsed; j < blockColumnCount; j++) {
+                for (int i = 0; i < size; i++) {
+                    x.set(i, j, 0);
+                }
+            }
+            if (transposed) {
+                decomposition.solveTransposed(x);
+            } else {
+                decomposition.solve(x);
+            }
+            for (int j = 0; j < blockColumnUsed; j++) {
+                for (int i = 0; i < solutionMap.length; i++) {
+                    b.set(i, firstColumn + j, x.get(solutionMap[i], j));
+                }
+            }
+        }
+    }
+
+    /**
+     * Dense matrix on a reused direct buffer (as needed by native LU decompositions), little endian as the buffers of
+     * {@link DenseMatrix}.
+     */
+    private DenseMatrix createWorkMatrix(int rowCount, int columnCount) {
+        int capacity = rowCount * columnCount * Double.BYTES;
+        if (workBuffer == null || workBuffer.capacity() < capacity) {
+            workBuffer = ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN);
+        }
+        ByteBuffer buffer = workBuffer.slice(0, capacity).order(ByteOrder.LITTLE_ENDIAN);
+        return new DenseMatrix(rowCount, columnCount, () -> buffer);
     }
 
     @Override
@@ -457,7 +913,18 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         structure = null;
         currentIsReference = false;
         nextStructureIsReference = false;
+        mapping = null;
+        workVector = null;
+        workBuffer = null;
         clearLu();
         releaseReference();
+    }
+
+    /**
+     * @return why the current structure is not mapped onto the reference one at the last structure change, null if it
+     * is, if the structure is not preserved, or if there was no reference structure to map onto
+     */
+    LayoutMismatch getLayoutMismatch() {
+        return layoutMismatch;
     }
 }

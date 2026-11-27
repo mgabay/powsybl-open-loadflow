@@ -12,6 +12,9 @@ import com.powsybl.math.matrix.Matrix;
 import com.powsybl.math.matrix.MatrixFactory;
 import org.mockito.Mockito;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -20,7 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * Matrix factory counting the LU operations of the matrices it creates: full decompositions, updates with and without
  * pivot reuse, and releases of LU decompositions. Counters are thread safe, so that the factory can be shared by the
- * threads of a multi-threaded analysis.
+ * threads of a multi-threaded analysis. The matrices and LU decompositions created are kept, in creation order, for
+ * inspection.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -36,6 +40,10 @@ public class CountingMatrixFactory implements MatrixFactory {
 
     private final AtomicInteger closes = new AtomicInteger();
 
+    private final List<Matrix> matrices = Collections.synchronizedList(new ArrayList<>());
+
+    private final List<LUDecomposition> luDecompositions = Collections.synchronizedList(new ArrayList<>());
+
     public CountingMatrixFactory(MatrixFactory delegate) {
         this.delegate = Objects.requireNonNull(delegate);
     }
@@ -46,6 +54,7 @@ public class CountingMatrixFactory implements MatrixFactory {
         Mockito.doAnswer(invocation -> {
             LUDecomposition lu = Mockito.spy((LUDecomposition) invocation.callRealMethod());
             decompositions.incrementAndGet();
+            luDecompositions.add(lu);
             Mockito.doAnswer(updateInvocation -> {
                 if (updateInvocation.getArgument(0, Boolean.class)) {
                     updatesWithPivotReuse.incrementAndGet();
@@ -60,7 +69,16 @@ public class CountingMatrixFactory implements MatrixFactory {
             }).when(lu).close();
             return lu;
         }).when(matrix).decomposeLU();
+        matrices.add(matrix);
         return matrix;
+    }
+
+    public List<Matrix> getMatrices() {
+        return matrices;
+    }
+
+    public List<LUDecomposition> getLuDecompositions() {
+        return luDecompositions;
     }
 
     public int getDecompositions() {

@@ -8,12 +8,16 @@
 package com.powsybl.openloadflow.ac;
 
 import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
+import com.powsybl.iidm.network.Bus;
 import com.powsybl.iidm.network.Network;
+import com.powsybl.loadflow.LoadFlow;
 import com.powsybl.loadflow.LoadFlowParameters;
+import com.powsybl.loadflow.LoadFlowResult;
 import com.powsybl.math.matrix.DenseMatrix;
 import com.powsybl.math.matrix.DenseMatrixFactory;
 import com.powsybl.math.matrix.SparseMatrixFactory;
 import com.powsybl.openloadflow.OpenLoadFlowParameters;
+import com.powsybl.openloadflow.OpenLoadFlowProvider;
 import com.powsybl.openloadflow.ac.equations.AcEquationSystemCreator;
 import com.powsybl.openloadflow.ac.equations.AcEquationType;
 import com.powsybl.openloadflow.ac.equations.AcStateVectorUtil;
@@ -36,6 +40,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -44,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Preservation of the Jacobian matrix structure in AC load flow: an internal parameter, used by the Newton-Raphson solver
  * only, with the voltage angle and magnitude of a lost bus paired with its active and reactive power balances.
+ * Security and sensitivity analyses are tested in their own packages.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -146,6 +152,40 @@ class AcJacobianMatrixStructurePreservationTest {
                     assertEquals(i == column ? 1 : 0, physical.get(row, i), 0);
                 }
             }
+        }
+    }
+
+    /**
+     * IEEE 118 with reactive limits: PV/PQ switching adds equations (not mapped, new matrix as without preservation)
+     * and gives back the first structure (the reference one, identical): exactly the same load flow as without
+     * preservation.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"dense", "sparse"})
+    void testLoadFlowWithReactiveLimits(String factoryName) {
+        List<Network> networks = new ArrayList<>();
+        List<LoadFlowResult> results = new ArrayList<>();
+        List<CountingMatrixFactory> matrixFactories = new ArrayList<>();
+        for (boolean preserveJacobianStructure : new boolean[] {false, true}) {
+            Network network = IeeeCdfNetworkFactory.create118();
+            CountingMatrixFactory matrixFactory = new CountingMatrixFactory("dense".equals(factoryName) ? new DenseMatrixFactory() : new SparseMatrixFactory());
+            LoadFlowParameters parameters = new LoadFlowParameters().setUseReactiveLimits(true);
+            results.add(JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () ->
+                    new LoadFlow.Runner(new OpenLoadFlowProvider(matrixFactory)).run(network, parameters)));
+            networks.add(network);
+            matrixFactories.add(matrixFactory);
+        }
+        LoadFlowResult.ComponentResult expected = results.get(0).getComponentResults().getFirst();
+        LoadFlowResult.ComponentResult actual = results.get(1).getComponentResults().getFirst();
+        assertEquals(LoadFlowResult.ComponentResult.Status.CONVERGED, actual.getStatus());
+        assertEquals(expected.getIterationCount(), actual.getIterationCount());
+        assertTrue(matrixFactories.get(0).getDecompositions() > 1); // PV/PQ switching
+        matrixFactories.get(1).assertCounts(matrixFactories.get(0).getDecompositions(), matrixFactories.get(0).getUpdatesWithoutPivotReuse(),
+                matrixFactories.get(0).getUpdatesWithPivotReuse());
+        for (Bus expectedBus : networks.get(0).getBusView().getBuses()) {
+            Bus actualBus = networks.get(1).getBusView().getBus(expectedBus.getId());
+            assertEquals(expectedBus.getV(), actualBus.getV(), 0);
+            assertEquals(expectedBus.getAngle(), actualBus.getAngle(), 0);
         }
     }
 }

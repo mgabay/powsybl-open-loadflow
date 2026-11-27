@@ -55,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -86,8 +87,8 @@ class AcSensitivityAnalysisJacobianStructurePreservationScenariosTest {
 
     /**
      * Relative tolerance (at least 1 in absolute value) on sensitivity values and function references compared with the
-     * analysis without preservation, the one of the specification: a mapped structure only differs by rounding errors, of the
-     * order of 1e-13 on these networks.
+     * analysis without preservation: a mapped structure only changes the Newton-Raphson steps and the sensitivity solves by
+     * rounding errors, of the order of 1e-13 on these networks, far below the 1e-6 accuracy expected from sensitivities.
      */
     private static final double TOLERANCE = 1e-6;
 
@@ -530,9 +531,9 @@ class AcSensitivityAnalysisJacobianStructurePreservationScenariosTest {
 
     /**
      * Contingencies creating islands without generation (buses 12, 13 and 14), with generation (bus 8, buses 7 and 8) and
-     * losing the slack bus (bus 1 with 232 MW, bus 4), the slack bus being relocated. The loss of bus 4 is left out on
-     * purpose: with KLU and the preservation its sensitivities deviate from the ones without preservation by 5e-6 (ROADMAP
-     * follow-up of the structure preserving Jacobian).
+     * losing the slack bus (bus 1 with 232 MW, bus 4), the slack bus being relocated. The loss of bus 4 is not included:
+     * with KLU and the preservation, its sensitivities deviate by about 5e-6 from the ones without preservation (tracked
+     * separately).
      */
     @ParameterizedTest(name = "{0} {1} {2}")
     @MethodSource("factoriesAndSlackBuses")
@@ -678,12 +679,12 @@ class AcSensitivityAnalysisJacobianStructurePreservationScenariosTest {
 
     private static Stream<Arguments> factoriesAndNetworks() {
         List<Arguments> networks = List.of(
-                Arguments.of("vsc", HvdcNetworkFactory.createVsc(), true),
-                Arguments.of("lcc", HvdcNetworkFactory.createLcc(), true),
-                Arguments.of("hvdc in ac emulation", HvdcNetworkFactory.createWithHvdcInAcEmulation(), true),
-                Arguments.of("hvdc and transformer", HvdcNetworkFactory.createLinkedNetworkWithTransformer(), true),
-                Arguments.of("t3wt", VoltageControlNetworkFactory.createNetworkWithT3wt(), false),
-                Arguments.of("t3wt and t2wt", VoltageControlNetworkFactory.createNetworkWithT3wtAndT2wt(), true));
+                Arguments.of("vsc", (Supplier<Network>) HvdcNetworkFactory::createVsc, true),
+                Arguments.of("lcc", (Supplier<Network>) HvdcNetworkFactory::createLcc, true),
+                Arguments.of("hvdc in ac emulation", (Supplier<Network>) HvdcNetworkFactory::createWithHvdcInAcEmulation, true),
+                Arguments.of("hvdc and transformer", (Supplier<Network>) HvdcNetworkFactory::createLinkedNetworkWithTransformer, true),
+                Arguments.of("t3wt", (Supplier<Network>) VoltageControlNetworkFactory::createNetworkWithT3wt, false),
+                Arguments.of("t3wt and t2wt", (Supplier<Network>) VoltageControlNetworkFactory::createNetworkWithT3wtAndT2wt, true));
         return networks.stream().flatMap(a -> Stream.of("dense", SPARSE).map(factory -> Arguments.of(factory, a.get()[0], a.get()[1], a.get()[2])));
     }
 
@@ -693,7 +694,8 @@ class AcSensitivityAnalysisJacobianStructurePreservationScenariosTest {
      */
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("factoriesAndNetworks")
-    void testHvdcAndThreeWindingsTransformerNetworks(String factoryName, String name, Network network, boolean mapping) {
+    void testHvdcAndThreeWindingsTransformerNetworks(String factoryName, String name, Supplier<Network> networkSupplier, boolean mapping) {
+        Network network = networkSupplier.get();
         Scenario scenario = new Scenario(network, createAutomaticContingencies(network), List.of(), List.of(), p -> { }, createFactors(network));
         assertFalse(scenario.contingencies().isEmpty());
         assertSameValuesWithAndWithoutPreservation(scenario, factoryName, mapping, Determinism.TIGHT);

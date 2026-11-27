@@ -350,8 +350,8 @@ class AcSensitivityAnalysisAdjointStructurePreservationTest {
         Map<String, Map<AcSensitivityAnalysis.VariableRef, Double>> withPreservation = runAdjointAfterContingency(factoryName, true, contingency, withPreservationFactory);
 
         // the loss of the bus is mapped: one full decomposition (base case) instead of two
-        assertEquals(1, withPreservationFactory.getDecompositions());
-        assertEquals(2, withoutPreservationFactory.getDecompositions());
+        assertEquals(1, withPreservationFactory.getDecompositions(), "full decompositions with preservation (base case only)");
+        assertEquals(2, withoutPreservationFactory.getDecompositions(), "full decompositions without preservation (base case and contingency)");
         assertTrue(withPreservationFactory.getUpdatesWithoutPivotReuse() > withoutPreservationFactory.getUpdatesWithoutPivotReuse());
         assertEquals(withPreservationFactory.getDecompositions(), withPreservationFactory.getCloses());
 

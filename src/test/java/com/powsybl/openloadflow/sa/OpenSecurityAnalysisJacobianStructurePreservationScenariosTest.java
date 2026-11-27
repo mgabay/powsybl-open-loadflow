@@ -63,6 +63,7 @@ import java.util.Set;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -90,8 +91,9 @@ class OpenSecurityAnalysisJacobianStructurePreservationScenariosTest {
 
     private static final String SPARSE = "sparse";
 
-    // Tolerances of the comparison with the analysis without preservation, the ones of the specification of the
-    // preservation (1e-6 pu, 1e-6 rad, 1e-4 MW) except for currents (1e-3 A, same relative precision as flows):
+    // Tolerances of the comparison with the analysis without preservation: 1e-6 pu, 1e-6 rad, 1e-4 MW (100 times below the
+    // default Newton-Raphson stopping criterion, a mismatch of 1e-4 pu or 0.01 MW per equation) and 1e-3 A for currents
+    // (same relative precision as flows):
     // a mapped structure only changes the Newton-Raphson steps by rounding errors (about 1e-13 relative on these
     // networks), far below the stopping criteria, as long as outer loops take the same decisions (checked through the
     // number of LU factorizations). Voltages in pu of the nominal voltage, angles in degrees.
@@ -796,14 +798,14 @@ class OpenSecurityAnalysisJacobianStructurePreservationScenariosTest {
 
     private static Stream<Arguments> factoriesAndNetworks() {
         List<Arguments> networks = List.of(
-                Arguments.of("vsc", HvdcNetworkFactory.createVsc()),
-                Arguments.of("lcc", HvdcNetworkFactory.createLcc()),
-                Arguments.of("hvdc in ac emulation", HvdcNetworkFactory.createWithHvdcInAcEmulation()),
-                Arguments.of("hvdc in ac emulation, symmetric", HvdcNetworkFactory.createHvdcInAcEmulationInSymetricNetwork()),
-                Arguments.of("hvdc and transformer", HvdcNetworkFactory.createLinkedNetworkWithTransformer()),
-                Arguments.of("lcc with generators", HvdcNetworkFactory.createLccWithBiggerComponents()),
-                Arguments.of("t3wt", VoltageControlNetworkFactory.createNetworkWithT3wt()),
-                Arguments.of("t3wt and t2wt", VoltageControlNetworkFactory.createNetworkWithT3wtAndT2wt()));
+                Arguments.of("vsc", (Supplier<Network>) HvdcNetworkFactory::createVsc),
+                Arguments.of("lcc", (Supplier<Network>) HvdcNetworkFactory::createLcc),
+                Arguments.of("hvdc in ac emulation", (Supplier<Network>) HvdcNetworkFactory::createWithHvdcInAcEmulation),
+                Arguments.of("hvdc in ac emulation, symmetric", (Supplier<Network>) HvdcNetworkFactory::createHvdcInAcEmulationInSymetricNetwork),
+                Arguments.of("hvdc and transformer", (Supplier<Network>) HvdcNetworkFactory::createLinkedNetworkWithTransformer),
+                Arguments.of("lcc with generators", (Supplier<Network>) HvdcNetworkFactory::createLccWithBiggerComponents),
+                Arguments.of("t3wt", (Supplier<Network>) VoltageControlNetworkFactory::createNetworkWithT3wt),
+                Arguments.of("t3wt and t2wt", (Supplier<Network>) VoltageControlNetworkFactory::createNetworkWithT3wtAndT2wt));
         return networks.stream().flatMap(a -> Stream.of("dense", SPARSE).map(factory -> Arguments.of(factory, a.get()[0], a.get()[1])));
     }
 
@@ -813,7 +815,8 @@ class OpenSecurityAnalysisJacobianStructurePreservationScenariosTest {
      */
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("factoriesAndNetworks")
-    void testHvdcAndThreeWindingsTransformerNetworks(String factoryName, String name, Network network) {
+    void testHvdcAndThreeWindingsTransformerNetworks(String factoryName, String name, Supplier<Network> networkSupplier) {
+        Network network = networkSupplier.get();
         Scenario scenario = new Scenario(network, createAutomaticContingencies(network));
         assertFalse(scenario.contingencies().isEmpty());
         assertSameResultsWithAndWithoutPreservation(scenario, factoryName, true, Determinism.TIGHT);

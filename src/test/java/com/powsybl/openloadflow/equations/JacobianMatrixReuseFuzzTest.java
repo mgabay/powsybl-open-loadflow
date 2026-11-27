@@ -12,6 +12,7 @@ import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
 import com.powsybl.iidm.network.Network;
 import com.powsybl.math.matrix.DenseMatrix;
 import com.powsybl.math.matrix.DenseMatrixFactory;
+import com.powsybl.math.matrix.Matrix;
 import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.math.matrix.SparseMatrixFactory;
@@ -32,6 +33,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
@@ -39,6 +41,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -53,24 +56,40 @@ import static org.junit.jupiter.api.Assertions.*;
  * at each structure change, as before reference structure reuse existed ({@link OracleJacobianMatrix}). Both go through
  * the same sequence of value updates, so that their LU decompositions are computed the same way: a Jacobian matrix
  * built from scratch at each step would not be a valid oracle, since an update reusing the pivots chosen for previous
- * values does not give the same rounding errors as a full decomposition.
+ * values does not give the same rounding errors as a full decomposition. Solutions are then exactly the ones of the
+ * oracle, except with a sparse LU decomposition and a preserved structure, whose solutions are checked through their
+ * backward error for the matrix of the oracle.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
 class JacobianMatrixReuseFuzzTest {
 
     /**
+     * Accuracy of the solutions when the structure is preserved with a sparse LU decomposition (KLU): the normwise
+     * backward error of a solution may be at most this factor larger than the one of the oracle, or at most
+     * {@link #BACKWARD_ERROR_FLOOR}.
+     * <p>
      * Reusing the reference LU decomposition gives exactly the same solutions as a full decomposition: values are
-     * re-factorized from scratch and the symbolic analysis of a sparse LU only depends on the structure.
+     * re-factorized from scratch and the symbolic analysis of a sparse LU only depends on the structure. With a dense LU
+     * decomposition, a mapped structure also gives exactly the same solutions (checked on all seeds): partial pivoting
+     * finds the same pivots in the live rows and columns, which keep their relative order in the reference structure,
+     * and the unit pivots of the dead ones change no other value. With KLU, a mapped structure is solved with another
+     * pivot sequence than a full decomposition (the fill-reducing ordering of the reference structure, pivots chosen
+     * again with the threshold partial pivoting of KLU), so that its solutions differ from the ones of the oracle by
+     * rounding errors amplified by the conditioning of the matrix: they are checked through their backward error, which
+     * does not depend on the conditioning.
      */
-    private static final double SOLUTION_TOLERANCE = 0;
+    private static final double BACKWARD_ERROR_FACTOR = 10;
 
     /**
-     * Relative tolerance on solutions when the structure is preserved: a mapped structure is solved with another pivot
-     * sequence than a full decomposition (with KLU, the ordering of the reference structure is reused), so solutions
-     * differ by rounding errors, amplified by the conditioning of the matrix and by the later updates reusing pivots.
+     * Backward error always accepted with KLU, as the one of the oracle may be close to the machine precision: on the
+     * steps solved with a mapped structure, measured on these cases with 20 seeds, the backward error is at most 5e-12,
+     * and exceeds the factor where the one of the oracle is close to the machine precision (1e-13 against 1e-16); on the
+     * other steps, KLU itself reaches 7e-9 (vectorized equation system of the 118 buses network). A solve of another
+     * system than the one of the current structure (a mapping error) gives a backward error of about 1, and a relative
+     * error of 1e-9 on a single right-hand side value of a mapped solve is already detected.
      */
-    private static final double PRESERVED_STRUCTURE_SOLUTION_TOLERANCE = 1e-10;
+    private static final double BACKWARD_ERROR_FLOOR = 1e-10;
 
     /**
      * Random topology changes. As after a contingency in a security analysis, the buses disconnected from the slack bus
@@ -208,17 +227,31 @@ class JacobianMatrixReuseFuzzTest {
     }
 
     /**
-     * Matrices built by the test matrix factories are Mockito spies, whose calls are slow: the number of steps on the
-     * larger network is limited to keep the test fast.
+     * Matrices built by the test matrix factories are Mockito spies, whose calls are slow: the number of steps and of
+     * seeds on the larger network is limited to keep the test fast.
      */
     private static Stream<Arguments> cases() {
         return Stream.of(
-                Arguments.of(14, "dense", false, 150, false),
-                Arguments.of(14, "sparse", false, 150, false),
-                Arguments.of(118, "sparse", true, 75, false),
-                Arguments.of(14, "dense", false, 150, true),
-                Arguments.of(14, "sparse", true, 150, true),
-                Arguments.of(118, "sparse", false, 75, true));
+                withSeeds(3, 14, "dense", false, 150, false),
+                withSeeds(3, 14, "sparse", false, 150, false),
+                withSeeds(1, 118, "sparse", true, 75, false),
+                withSeeds(6, 14, "dense", false, 150, true),
+                withSeeds(6, 14, "sparse", true, 150, true),
+                withSeeds(6, 14, "sparse", false, 150, true),
+                withSeeds(1, 118, "sparse", false, 75, true),
+                withSeeds(2, 118, "sparse", true, 75, true))
+                .flatMap(s -> s);
+    }
+
+    /**
+     * A case run with the random seeds 1 to seedCount.
+     */
+    private static Stream<Arguments> withSeeds(int seedCount, Object... arguments) {
+        return LongStream.rangeClosed(1, seedCount).mapToObj(seed -> {
+            Object[] argumentsWithSeed = Arrays.copyOf(arguments, arguments.length + 1);
+            argumentsWithSeed[arguments.length] = seed;
+            return Arguments.of(argumentsWithSeed);
+        });
     }
 
     private static Network createNetwork(int busCount) {
@@ -254,12 +287,22 @@ class JacobianMatrixReuseFuzzTest {
         return b;
     }
 
+    private static double[] createSecondRhs(int size) {
+        double[] b = createRhs(size);
+        double[] b2 = new double[size];
+        for (int i = 0; i < size; i++) {
+            b2[i] = -b[size - 1 - i];
+        }
+        return b2;
+    }
+
     private static double[] solveMatrix(Consumer<DenseMatrix> solver, int size) {
         double[] b = createRhs(size);
+        double[] b2 = createSecondRhs(size);
         DenseMatrix m = new DenseMatrix(size, 2);
         for (int i = 0; i < size; i++) {
             m.set(i, 0, b[i]);
-            m.set(i, 1, -b[size - 1 - i]);
+            m.set(i, 1, b2[i]);
         }
         solver.accept(m);
         double[] x = new double[2 * size];
@@ -282,23 +325,68 @@ class JacobianMatrixReuseFuzzTest {
     }
 
     /**
-     * Checks that outcomes are the same: same exceptions, solutions equal within a tolerance relative to the magnitude
-     * of the expected value (at least 1), exactly equal if the tolerance is 0.
+     * Checks that outcomes are exactly the same: same exceptions, same solutions (NaN equals NaN).
      */
-    private static void assertSameOutcomes(List<Object> expected, List<Object> actual, double relativeTolerance, String context) {
+    private static void assertSameOutcomes(List<Object> expected, List<Object> actual, String context) {
         for (int k = 0; k < expected.size(); k++) {
             String what = context + ", solve " + k;
             if (expected.get(k) instanceof double[] expectedSolution) {
-                assertInstanceOf(double[].class, actual.get(k), what);
-                double[] actualSolution = (double[]) actual.get(k);
-                for (int i = 0; i < expectedSolution.length; i++) {
-                    // NaN equals NaN
-                    assertEquals(expectedSolution[i], actualSolution[i], relativeTolerance * Math.max(1, Math.abs(expectedSolution[i])), what);
-                }
+                assertArrayEquals(expectedSolution, assertInstanceOf(double[].class, actual.get(k), what), what);
             } else {
                 assertEquals(expected.get(k), actual.get(k), what);
             }
         }
+    }
+
+    /**
+     * Normwise backward error, in infinity norm, of a solution x of A x = b: ||b - A x|| / (||A|| ||x|| + ||b||), the
+     * smallest relative perturbation of A and b of which x is the exact solution (Rigal and Gaches). Unlike the error
+     * on the solution, it does not depend on the conditioning of A: a backward stable solve gives a few units of the
+     * machine precision times a growth factor, and a solve of another system (a wrong mapping) gives about 1.
+     *
+     * @param matrix the logical matrix, A or its transpose
+     */
+    private static double backwardError(DenseMatrix matrix, boolean transposed, double[] b, double[] x, int offset) {
+        int n = b.length;
+        double residualNorm = 0;
+        double matrixNorm = 0;
+        double solutionNorm = 0;
+        double rhsNorm = 0;
+        for (int i = 0; i < n; i++) {
+            double residual = b[i];
+            double rowNorm = 0;
+            for (int j = 0; j < n; j++) {
+                double a = transposed ? matrix.get(j, i) : matrix.get(i, j);
+                residual -= a * x[offset + j];
+                rowNorm += Math.abs(a);
+            }
+            residualNorm = Math.max(residualNorm, Math.abs(residual));
+            matrixNorm = Math.max(matrixNorm, rowNorm);
+            solutionNorm = Math.max(solutionNorm, Math.abs(x[offset + i]));
+            rhsNorm = Math.max(rhsNorm, Math.abs(b[i]));
+        }
+        return residualNorm / (matrixNorm * solutionNorm + rhsNorm);
+    }
+
+    /**
+     * Maximum backward error of the solutions of {@link #solveAll} for the logical matrix (NaN if a solution is not
+     * finite, as from a singular matrix that the LU decomposition does not detect).
+     */
+    private static double maxBackwardError(Matrix logicalMatrix, List<Object> outcomes, int size) {
+        DenseMatrix matrix = logicalMatrix.toDense();
+        double[] b = createRhs(size);
+        double[] b2 = createSecondRhs(size);
+        double maxError = 0;
+        for (int k = 0; k < outcomes.size(); k++) {
+            if (outcomes.get(k) instanceof double[] x) {
+                boolean transposed = k == 1 || k == 2;
+                maxError = Math.max(maxError, backwardError(matrix, transposed, b, x, 0));
+                if (k >= 2) {
+                    maxError = Math.max(maxError, backwardError(matrix, transposed, b2, x, size));
+                }
+            }
+        }
+        return maxError;
     }
 
     /**
@@ -314,21 +402,30 @@ class JacobianMatrixReuseFuzzTest {
         }
     }
 
-    @ParameterizedTest(name = "ieee{0} {1} vectorized={2} steps={3} preserveStructure={4}")
+    /**
+     * Kind of outcome: a solution or the exception.
+     */
+    private static Object kind(Object outcome) {
+        return outcome instanceof double[] ? "solution" : outcome;
+    }
+
+    @ParameterizedTest(name = "ieee{0} {1} vectorized={2} steps={3} preserveStructure={4} seed={5}")
     @MethodSource("cases")
-    void testRandomChanges(int busCount, String factoryName, boolean vectorized, int steps, boolean preserveStructure) {
+    void testRandomChanges(int busCount, String factoryName, boolean vectorized, int steps, boolean preserveStructure, long seed) {
         Supplier<MatrixFactory> factory = "dense".equals(factoryName) ? DenseMatrixFactory::new : SparseMatrixFactory::new;
         LfNetwork network = Networks.load(createNetwork(busCount), new FirstSlackBusSelector()).getFirst();
         EquationSystem<AcVariableType, AcEquationType> equationSystem = vectorized
                 ? new AcVectorizedEquationSystemCreator(network).create()
                 : new AcEquationSystemCreator(network).create();
         AcStateVectorUtil.initStateVector(network, equationSystem, new UniformValueVoltageInitializer());
-        Random random = new Random(1);
+        Random random = new Random(seed);
         TopologyChanges topologyChanges = new TopologyChanges(network, random);
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory.get());
         CountingMatrixFactory noReuseMatrixFactory = new CountingMatrixFactory(factory.get());
 
-        double tolerance = preserveStructure ? PRESERVED_STRUCTURE_SOLUTION_TOLERANCE : SOLUTION_TOLERANCE;
+        // a mapped structure is solved like the structure itself with a dense LU decomposition (partial pivoting on the
+        // same values in the same relative order), not with KLU
+        boolean exact = !preserveStructure || "dense".equals(factoryName);
         int mappedSteps = 0;
         try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, preserveStructure);
              JacobianMatrix<AcVariableType, AcEquationType> noReuse = new OracleJacobianMatrix<>(equationSystem, noReuseMatrixFactory)) {
@@ -373,7 +470,20 @@ class JacobianMatrixReuseFuzzTest {
                     actual = solveAll(j, size);
                     expected = solveAll(noReuse, size);
                 }
-                assertSameOutcomes(expected, actual, tolerance, "step " + step);
+                String context = "step " + step;
+                if (exact) {
+                    assertSameOutcomes(expected, actual, context);
+                } else {
+                    // same exceptions, solutions as accurate for the matrix of the current structure (the oracle's one)
+                    assertEquals(expected.stream().map(JacobianMatrixReuseFuzzTest::kind).toList(), actual.stream().map(JacobianMatrixReuseFuzzTest::kind).toList(), context);
+                    if (actual.getFirst() instanceof double[]) {
+                        Matrix logicalMatrix = noReuse.getMatrix();
+                        double backwardError = maxBackwardError(logicalMatrix, actual, size);
+                        double oracleBackwardError = maxBackwardError(logicalMatrix, expected, size);
+                        assertTrue(backwardError <= Math.max(BACKWARD_ERROR_FACTOR * oracleBackwardError, BACKWARD_ERROR_FLOOR),
+                                context + ": backward error " + backwardError + ", oracle " + oracleBackwardError);
+                    }
+                }
                 // at most the current and the reference LU decompositions are alive
                 assertTrue(matrixFactory.getDecompositions() - matrixFactory.getCloses() <= 2, "step " + step + ": LU decompositions alive");
                 // (the matrix is updated by the solves, unless they failed)

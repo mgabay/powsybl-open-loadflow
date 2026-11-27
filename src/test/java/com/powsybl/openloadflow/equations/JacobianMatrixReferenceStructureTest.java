@@ -283,8 +283,7 @@ class JacobianMatrixReferenceStructureTest {
             matrixFactory.assertCounts(3, 1, 0);
             assertSame(busLossMatrix, j.getMatrix());
 
-            // chosen while the structure is invalid, identical to the reference one: the update of its LU
-            // decomposition is left to the next solve
+            // chosen while the structure is invalid, identical to the reference one: reused at the next update
             line78.setDisabled(false);
             bus8.setDisabled(false);
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
@@ -297,16 +296,17 @@ class JacobianMatrixReferenceStructureTest {
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
             matrixFactory.assertCounts(4, 2, 0);
 
-            // chosen while the structure is invalid, different from the reference one: built, decomposed at the
-            // next solve, the previous reference is released
+            // chosen while the structure is invalid, different from the reference one: built and decomposed at the
+            // next solve, which releases the previous reference
             line78.setDisabled(false);
             bus8.setDisabled(false);
             int closes = matrixFactory.getCloses();
             j.useCurrentStructureAsReference();
-            assertEquals(closes + 1, matrixFactory.getCloses());
+            assertEquals(closes, matrixFactory.getCloses());
             matrixFactory.assertCounts(4, 2, 0);
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
             matrixFactory.assertCounts(5, 2, 0);
+            assertEquals(closes + 1, matrixFactory.getCloses());
             Matrix baseMatrix = j.getMatrix();
             line78.setDisabled(true);
             bus8.setDisabled(true);
@@ -316,6 +316,74 @@ class JacobianMatrixReferenceStructureTest {
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
             matrixFactory.assertCounts(6, 3, 0);
             assertSame(baseMatrix, j.getMatrix());
+        }
+        assertEquals(matrixFactory.getDecompositions(), matrixFactory.getCloses());
+    }
+
+    /**
+     * The reference structure can be chosen right after a restoration of the network state, while the structure is
+     * invalid and the state vector has not been resized for the restored structure yet (solvers resize it at the start
+     * of their next run): the derivatives must not be evaluated before the next update, and the structure built at
+     * that update becomes the reference one.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"dense", "sparse"})
+    void testUseCurrentStructureAsReferenceBeforeStateVectorResize(String factoryName) {
+        LfNetwork network = Networks.load(IeeeCdfNetworkFactory.create14(), new FirstSlackBusSelector()).getFirst();
+        EquationSystem<AcVariableType, AcEquationType> equationSystem = new AcEquationSystemCreator(network).create();
+        AcStateVectorUtil.initStateVector(network, equationSystem, new UniformValueVoltageInitializer());
+        LfBranch line78 = network.getBranchById("L7-8-1");
+        LfBus bus8 = line78.getBus2();
+        CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
+
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            int baseSize = equationSystem.getIndex().getColumnCount();
+            line78.setDisabled(true);
+            bus8.setDisabled(true);
+            AcStateVectorUtil.initStateVector(network, equationSystem, new UniformValueVoltageInitializer());
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            matrixFactory.assertCounts(2, 0, 0);
+
+            // restoration: the structure grows back to the base one, identical to the reference one
+            line78.setDisabled(false);
+            bus8.setDisabled(false);
+            assertEquals(baseSize - 2, equationSystem.getStateVector().get().length);
+            int closes = matrixFactory.getCloses();
+            j.useCurrentStructureAsReference();
+            matrixFactory.assertCounts(2, 0, 0);
+            assertEquals(closes, matrixFactory.getCloses());
+            AcStateVectorUtil.initStateVector(network, equationSystem, new UniformValueVoltageInitializer());
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            matrixFactory.assertCounts(2, 1, 0);
+            Matrix baseMatrix = j.getMatrix();
+
+            // bus loss chosen as reference before the state vector is resized: the base reference is released at the
+            // next update only
+            line78.setDisabled(true);
+            bus8.setDisabled(true);
+            closes = matrixFactory.getCloses();
+            j.useCurrentStructureAsReference();
+            assertEquals(closes, matrixFactory.getCloses());
+            AcStateVectorUtil.initStateVector(network, equationSystem, new UniformValueVoltageInitializer());
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            matrixFactory.assertCounts(3, 1, 0);
+            assertEquals(closes + 1, matrixFactory.getCloses());
+            Matrix busLossMatrix = j.getMatrix();
+
+            // the base structure is not reused anymore, the bus loss one is
+            line78.setDisabled(false);
+            bus8.setDisabled(false);
+            AcStateVectorUtil.initStateVector(network, equationSystem, new UniformValueVoltageInitializer());
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            matrixFactory.assertCounts(4, 1, 0);
+            assertNotSame(baseMatrix, j.getMatrix());
+            line78.setDisabled(true);
+            bus8.setDisabled(true);
+            AcStateVectorUtil.initStateVector(network, equationSystem, new UniformValueVoltageInitializer());
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            matrixFactory.assertCounts(4, 2, 0);
+            assertSame(busLossMatrix, j.getMatrix());
         }
         assertEquals(matrixFactory.getDecompositions(), matrixFactory.getCloses());
     }

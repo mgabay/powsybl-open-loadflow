@@ -58,6 +58,8 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private boolean currentIsReference; // current matrix and LU decomposition are the reference structure ones
 
+    private boolean nextStructureIsReference; // the next structure built becomes the reference one
+
     // reference structure matrix, LU decomposition and structure, kept while the current structure differs from it
     private Matrix referenceMatrix;
 
@@ -263,6 +265,8 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
         structure = null; // left null by subclasses building their own matrix: no reuse for them
         initDer();
+        boolean becomesReference = nextStructureIsReference;
+        nextStructureIsReference = false;
         if (structure == null) {
             return false;
         }
@@ -285,6 +289,12 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             currentIsReference = true;
             return true;
         }
+
+        if (becomesReference) {
+            // chosen by useCurrentStructureAsReference() while the structure was invalid
+            releaseReference();
+            currentIsReference = true;
+        }
         return false;
     }
 
@@ -294,17 +304,17 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      * first one built. Analyses that restore a base state after each simulation (security and sensitivity analyses)
      * should call this method on that base state, so that the reference structure is the one restored and depends
      * neither on the order of the simulations nor on how they are split between threads.
+     * <p>
+     * If the structure has changed since the matrix was last built, the derivatives are not evaluated by this method,
+     * as the state vector may not have been resized for the new structure yet (solvers do it at the start of their
+     * run): the structure built at the next update, which is the current one unless the equation system changes
+     * again before, becomes the reference one.
      */
     public void useCurrentStructureAsReference() {
-        if (matrix == null) {
-            return; // nothing built yet: the first structure built will be the reference
-        }
         if (status == Status.STRUCTURE_INVALID) {
-            // build the current structure now, but leave a re-factorization of the reference LU decomposition (if
-            // the structure is the reference one) to the next update
-            status = initMatrix() ? Status.VALUES_AND_ZEROS_INVALID : Status.VALID;
-        }
-        if (!currentIsReference && structure != null) {
+            // also when nothing has been built yet, the first structure built being the reference one anyway
+            nextStructureIsReference = true;
+        } else if (!currentIsReference && structure != null) {
             releaseReference();
             currentIsReference = true;
         }
@@ -446,6 +456,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         matrix = null;
         structure = null;
         currentIsReference = false;
+        nextStructureIsReference = false;
         clearLu();
         releaseReference();
     }

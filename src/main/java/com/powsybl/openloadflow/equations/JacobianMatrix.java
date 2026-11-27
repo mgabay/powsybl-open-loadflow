@@ -14,6 +14,7 @@ import com.powsybl.math.matrix.LUDecomposition;
 import com.powsybl.math.matrix.Matrix;
 import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.math.matrix.MatrixFactory;
+import gnu.trove.list.array.TIntArrayList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -44,6 +45,68 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     protected Matrix matrix;
 
     private LUDecomposition lu;
+
+    // A structure change (equations or variables entering or leaving the index) requires a new matrix and a full LU
+    // decomposition (symbolic analysis and numeric factorization). Security and sensitivity analyses restore the base
+    // case after each contingency, which often gives back the base structure. So the matrix and LU decomposition of a
+    // reference structure are kept when the structure changes, and reused when the structure becomes identical to it
+    // again: values are refilled and the LU decomposition is numerically re-factorized from scratch with
+    // update(false), reusing only the symbolic analysis. As pivots are chosen again for the new values, the result is
+    // the same as with a full decomposition when the symbolic analysis only depends on the structure (KLU).
+
+    private MatrixStructure structure; // how the current matrix has been built, null if not recorded
+
+    private boolean currentIsReference; // current matrix and LU decomposition are the reference structure ones
+
+    // reference structure matrix, LU decomposition and structure, kept while the current structure differs from it
+    private Matrix referenceMatrix;
+
+    private LUDecomposition referenceLu;
+
+    private MatrixStructure referenceStructure;
+
+    /**
+     * Exact record of how {@link #initDer()} has built a matrix: the sequence of (row, column) insertions and the
+     * element indexes returned by the matrix. Matrices created by the same factory with the same dimensions and the
+     * same insertion sequence have the same structure (for a sparse matrix, the same column starts and row indices,
+     * which a sparse LU decomposition requires to reuse its symbolic analysis), and comparing the returned element
+     * indexes guarantees that the ones cached by the equations are valid for both matrices.
+     */
+    private static final class MatrixStructure {
+
+        private final int rowCount;
+
+        private final int columnCount;
+
+        private final TIntArrayList rows;
+
+        private final TIntArrayList columns;
+
+        private final TIntArrayList elementIndexes;
+
+        private MatrixStructure(int rowCount, int columnCount, int estimatedValueCount) {
+            this.rowCount = rowCount;
+            this.columnCount = columnCount;
+            rows = new TIntArrayList(estimatedValueCount);
+            columns = new TIntArrayList(estimatedValueCount);
+            elementIndexes = new TIntArrayList(estimatedValueCount);
+        }
+
+        private int add(int row, int column, int elementIndex) {
+            rows.add(row);
+            columns.add(column);
+            elementIndexes.add(elementIndex);
+            return elementIndex;
+        }
+
+        private boolean isSameAs(MatrixStructure other) {
+            return rowCount == other.rowCount
+                    && columnCount == other.columnCount
+                    && rows.equals(other.rows)
+                    && columns.equals(other.columns)
+                    && elementIndexes.equals(other.elementIndexes);
+        }
+    }
 
     protected enum Status {
         VALID,
@@ -125,6 +188,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
         int estimatedNonZeroValueCount = rowCount * 3;
         matrix = matrixFactory.create(rowCount, columnCount, estimatedNonZeroValueCount);
+        MatrixStructure newStructure = new MatrixStructure(rowCount, columnCount, estimatedNonZeroValueCount);
 
         // When initializing the matrix, it must be filled in the column order (in case of SparseMatrix)
         //
@@ -146,18 +210,19 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 final int column = index;
                 eq.der((variable, value, matrixElementIndex) -> {
                     int row = variable.getRow();
-                    return matrix.addAndGetIndex(row, column, value);
+                    return newStructure.add(row, column, matrix.addAndGetIndex(row, column, value));
                 });
                 index++;
                 eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
             }
             while (eqArray != null && index == eqArray.getFirstColumn()) { // Compute derivatives of next EquationArrays
                 eqArray.der((column, row, value, matrixElementIndex) ->
-                        matrix.addAndGetIndex(row, column, value));
+                        newStructure.add(row, column, matrix.addAndGetIndex(row, column, value)));
                 index += eqArray.getLength();
                 eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
             }
         }
+        structure = newStructure;
 
         LOGGER.debug(PERFORMANCE_MARKER, "Jacobian matrix built in {} us", stopwatch.elapsed(TimeUnit.MICROSECONDS));
     }
@@ -169,9 +234,80 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         lu = null;
     }
 
-    private void initMatrix() {
+    private void releaseReference() {
+        if (referenceLu != null) {
+            referenceLu.close();
+        }
+        referenceMatrix = null;
+        referenceLu = null;
+        referenceStructure = null;
+    }
+
+    /**
+     * Builds the matrix of the current structure.
+     *
+     * @return true if the structure is identical to the reference one, whose matrix and LU decomposition become the
+     * current ones: their values then have to be refilled and the LU decomposition re-factorized with update(false).
+     */
+    private boolean initMatrix() {
+        if (currentIsReference) {
+            // keep the reference matrix and LU decomposition for a later reuse
+            referenceMatrix = matrix;
+            referenceLu = lu;
+            referenceStructure = structure;
+            lu = null;
+            currentIsReference = false;
+        } else {
+            clearLu();
+        }
+
+        structure = null; // left null by subclasses building their own matrix: no reuse for them
         initDer();
-        clearLu();
+        if (structure == null) {
+            return false;
+        }
+
+        if (referenceStructure == null) {
+            // no reference yet: the first structure built becomes the reference one
+            currentIsReference = true;
+            return false;
+        }
+
+        if (structure.isSameAs(referenceStructure)) {
+            // the matrix just built is dropped, the element indexes cached by the equations are valid for the
+            // reference matrix (checked by the structure comparison)
+            matrix = referenceMatrix;
+            lu = referenceLu;
+            structure = referenceStructure;
+            referenceMatrix = null;
+            referenceLu = null;
+            referenceStructure = null;
+            currentIsReference = true;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Makes the current structure the reference one, whose matrix and LU decomposition are kept when the structure
+     * changes and reused when the structure becomes identical to it again. By default, the reference structure is the
+     * first one built. Analyses that restore a base state after each simulation (security and sensitivity analyses)
+     * should call this method on that base state, so that the reference structure is the one restored and depends
+     * neither on the order of the simulations nor on how they are split between threads.
+     */
+    public void useCurrentStructureAsReference() {
+        if (matrix == null) {
+            return; // nothing built yet: the first structure built will be the reference
+        }
+        if (status == Status.STRUCTURE_INVALID) {
+            // build the current structure now, but leave a re-factorization of the reference LU decomposition (if
+            // the structure is the reference one) to the next update
+            status = initMatrix() ? Status.VALUES_AND_ZEROS_INVALID : Status.VALID;
+        }
+        if (!currentIsReference && structure != null) {
+            releaseReference();
+            currentIsReference = true;
+        }
     }
 
     protected void updateDer() {
@@ -228,7 +364,11 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         if (status != Status.VALID) {
             switch (status) {
                 case STRUCTURE_INVALID:
-                    initMatrix();
+                    if (initMatrix()) {
+                        // never update(true): pivots chosen for other values must not be reused. On failure, the
+                        // status stays invalid and the next update goes through this path again
+                        updateValues(false);
+                    }
                     break;
 
                 case VALUES_INVALID:
@@ -304,6 +444,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         equationSystem.getIndex().removeListener(this);
         equationSystem.getStateVector().removeListener(this);
         matrix = null;
+        structure = null;
+        currentIsReference = false;
         clearLu();
+        releaseReference();
     }
 }

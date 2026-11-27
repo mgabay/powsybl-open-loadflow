@@ -12,6 +12,7 @@ import com.powsybl.openloadflow.ac.equations.AcEquationType;
 import com.powsybl.openloadflow.ac.equations.AcVariableType;
 import com.powsybl.openloadflow.ac.equations.asym.AsymmetricalAcEquationSystemCreator;
 import com.powsybl.openloadflow.ac.equations.vector.AcVectorizedEquationSystemCreator;
+import com.powsybl.openloadflow.ac.solver.NewtonRaphsonFactory;
 import com.powsybl.openloadflow.equations.EquationSystem;
 import com.powsybl.openloadflow.equations.EquationVector;
 import com.powsybl.openloadflow.equations.JacobianMatrix;
@@ -37,7 +38,11 @@ public class AcLoadFlowContext extends AbstractLoadFlowContext<AcVariableType, A
     @Override
     public JacobianMatrix<AcVariableType, AcEquationType> getJacobianMatrix() {
         if (jacobianMatrix == null) {
-            jacobianMatrix = new AcJacobianMatrix(getEquationSystem(), parameters.getMatrixFactory(), network);
+            // the structure is preserved for Newton-Raphson only: Newton-Krylov uses the matrix itself, which is not
+            // available for a mapped structure, and fast decoupled builds its own matrices
+            boolean preserveStructure = parameters.isPreserveJacobianStructure()
+                    && NewtonRaphsonFactory.NAME.equals(parameters.getSolverFactory().getName());
+            jacobianMatrix = new AcJacobianMatrix(getEquationSystem(), parameters.getMatrixFactory(), network, preserveStructure);
         }
         return jacobianMatrix;
     }

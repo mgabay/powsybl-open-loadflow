@@ -64,6 +64,10 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
 
     private boolean vectorized = vectorizedDefaultValue;
 
+    static boolean preserveJacobianStructureDefaultValue = false; // package-private value for test purpose
+
+    private boolean preserveJacobianStructure = preserveJacobianStructureDefaultValue;
+
     private boolean voltageInitReport = true;
 
     public AcLoadFlowParameters() {
@@ -86,6 +90,7 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
         this.minNominalVoltageRealisticVoltageCheck = other.minNominalVoltageRealisticVoltageCheck;
         this.fixVoltageTargets = other.fixVoltageTargets;
         this.vectorized = other.vectorized;
+        this.preserveJacobianStructure = other.preserveJacobianStructure;
         this.voltageInitReport = other.voltageInitReport;
     }
 
@@ -211,6 +216,21 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
         return this;
     }
 
+    /**
+     * Whether the Newton-Raphson Jacobian matrix preserves its structure: a structure made of a subset of the equations
+     * and variables of the reference structure (the converged base case in security and sensitivity analyses), such as
+     * after the loss of buses, is solved with the matrix and LU decomposition of the reference structure, re-factorized
+     * without a new symbolic analysis. Ignored by the other AC solvers.
+     */
+    public boolean isPreserveJacobianStructure() {
+        return preserveJacobianStructure;
+    }
+
+    public AcLoadFlowParameters setPreserveJacobianStructure(boolean preserveJacobianStructure) {
+        this.preserveJacobianStructure = preserveJacobianStructure;
+        return this;
+    }
+
     public boolean isVoltageInitReport() {
         return voltageInitReport;
     }
@@ -240,6 +260,7 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
                 ", minNominalVoltageRealisticVoltageCheck=" + minNominalVoltageRealisticVoltageCheck +
                 ", fixVoltageTargets=" + fixVoltageTargets +
                 ", vectorized=" + vectorized +
+                ", preserveJacobianStructure=" + preserveJacobianStructure +
                 ", voltageInitReport=" + voltageInitReport +
                 ')';
     }

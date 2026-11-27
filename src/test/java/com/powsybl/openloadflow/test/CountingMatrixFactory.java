@@ -48,11 +48,23 @@ public class CountingMatrixFactory implements MatrixFactory {
         this.delegate = Objects.requireNonNull(delegate);
     }
 
+    /**
+     * Spy that does not record its invocations, which are never verified: recording them would retain every call made on
+     * the matrices (an element addition per derivative and per Jacobian update) until the end of the test.
+     */
+    @SuppressWarnings("unchecked")
+    private static <T> T spy(T object) {
+        return Mockito.mock((Class<T>) object.getClass(), Mockito.withSettings()
+                .spiedInstance(object)
+                .defaultAnswer(Mockito.CALLS_REAL_METHODS)
+                .stubOnly());
+    }
+
     @Override
     public Matrix create(int rowCount, int columnCount, int estimatedValueCount) {
-        Matrix matrix = Mockito.spy(delegate.create(rowCount, columnCount, estimatedValueCount));
+        Matrix matrix = spy(delegate.create(rowCount, columnCount, estimatedValueCount));
         Mockito.doAnswer(invocation -> {
-            LUDecomposition lu = Mockito.spy((LUDecomposition) invocation.callRealMethod());
+            LUDecomposition lu = spy((LUDecomposition) invocation.callRealMethod());
             decompositions.incrementAndGet();
             luDecompositions.add(lu);
             Mockito.doAnswer(updateInvocation -> {

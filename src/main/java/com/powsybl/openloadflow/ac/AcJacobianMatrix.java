@@ -44,10 +44,29 @@ public class AcJacobianMatrix extends JacobianMatrix<AcVariableType, AcEquationT
     };
 
     public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
-                            LfNetwork network) {
-        super(equationSystem, matrixFactory);
+                            LfNetwork network, boolean preserveStructure) {
+        super(equationSystem, matrixFactory, true, preserveStructure);
         this.network = Objects.requireNonNull(network);
         network.addListener(networkListener);
+    }
+
+    public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
+                            LfNetwork network) {
+        this(equationSystem, matrixFactory, network, false);
+    }
+
+    /**
+     * Pairs the equations of a lost bus with its variables as in the decoupled load flow: the active power balance
+     * mainly determines the voltage angle, the reactive power balance the voltage magnitude (weak P-V and Q-phi
+     * coupling), and the target equations their own variable.
+     */
+    @Override
+    protected AcVariableType getPairedVariableType(AcEquationType equationType) {
+        return switch (equationType) {
+            case BUS_TARGET_P, BUS_TARGET_PHI -> AcVariableType.BUS_PHI;
+            case BUS_TARGET_Q, BUS_TARGET_V -> AcVariableType.BUS_V;
+            default -> null;
+        };
     }
 
     @Override

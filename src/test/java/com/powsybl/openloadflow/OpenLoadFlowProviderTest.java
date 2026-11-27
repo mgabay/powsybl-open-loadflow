@@ -109,7 +109,7 @@ class OpenLoadFlowProviderTest {
                 "maxOuterLoopIterations=20, matrixFactory=DenseMatrixFactory, voltageInitializer=UniformValueVoltageInitializer, " +
                 "asymmetrical=false, slackDistributionFailureBehavior=FAIL, solverFactory=NewtonRaphsonFactory, detailedReport=false, " +
                 "voltageRemoteControlRobustMode=true, minRealisticVoltage=0.5, maxRealisticVoltage=2.0, minNominalVoltageRealisticVoltageCheck=0.0, " +
-                "fixVoltageTargets=false, vectorized=true, voltageInitReport=true)",
+                "fixVoltageTargets=false, vectorized=true, preserveJacobianStructure=false, voltageInitReport=true)",
                      acParameters.toString());
     }
 

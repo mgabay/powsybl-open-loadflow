@@ -34,7 +34,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
@@ -47,14 +46,14 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Random sequences of changes of an AC equation system (branch outages, bus losses, PV/PQ switching, saves and
  * restorations of the topology, choices of the reference structure, state updates, changes accumulated between
- * solves): a {@link JacobianMatrix} reusing the matrix and LU decomposition of its reference structure must solve like
- * a Jacobian matrix that never reuses them.
+ * solves): a {@link JacobianMatrix} reusing the matrix and LU decomposition of its reference structure, possibly
+ * preserving its structure, must solve like a Jacobian matrix that never reuses them.
  * <p>
  * The oracle is a Jacobian matrix listening to the same equation system that builds a new matrix and LU decomposition
- * at each structure change, as before reference structure reuse existed. Both go through the same sequence of value
- * updates, so that their LU decompositions are computed the same way: a Jacobian matrix built from scratch at each step
- * would not be a valid oracle, since an update reusing the pivots chosen for previous values does not give the same
- * rounding errors as a full decomposition.
+ * at each structure change, as before reference structure reuse existed ({@link OracleJacobianMatrix}). Both go through
+ * the same sequence of value updates, so that their LU decompositions are computed the same way: a Jacobian matrix
+ * built from scratch at each step would not be a valid oracle, since an update reusing the pivots chosen for previous
+ * values does not give the same rounding errors as a full decomposition.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -67,41 +66,11 @@ class JacobianMatrixReuseFuzzTest {
     private static final double SOLUTION_TOLERANCE = 0;
 
     /**
-     * Jacobian matrix building its own matrix, so that no structure is recorded and nothing is reused. Same matrix
-     * construction as {@link JacobianMatrix#initDer()}, so that both matrices are identical.
+     * Relative tolerance on solutions when the structure is preserved: a mapped structure is solved with another pivot
+     * sequence than a full decomposition (with KLU, the ordering of the reference structure is reused), so solutions
+     * differ by rounding errors, amplified by the conditioning of the matrix and by the later updates reusing pivots.
      */
-    private static final class NoReuseJacobianMatrix extends JacobianMatrix<AcVariableType, AcEquationType> {
-
-        private NoReuseJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory) {
-            super(equationSystem, matrixFactory);
-        }
-
-        @Override
-        protected void initDer() {
-            int rowCount = equationSystem.getIndex().getRowCount();
-            int columnCount = equationSystem.getIndex().getColumnCount();
-            matrix = matrixFactory.create(rowCount, columnCount, rowCount * 3);
-            // filled in the column order, as required by sparse matrices
-            Iterator<SingleEquation<AcVariableType, AcEquationType>> itEquation = equationSystem.getIndex().getSortedSingleEquationsToSolve().iterator();
-            Iterator<EquationArray<AcVariableType, AcEquationType>> itEquationArray = equationSystem.getIndex().getSortedEquationArraysToSolve().iterator();
-            SingleEquation<AcVariableType, AcEquationType> eq = itEquation.hasNext() ? itEquation.next() : null;
-            EquationArray<AcVariableType, AcEquationType> eqArray = itEquationArray.hasNext() ? itEquationArray.next() : null;
-            int index = 0;
-            while (eq != null || eqArray != null) {
-                while (eq != null && index == eq.getColumn()) {
-                    int column = index;
-                    eq.der((variable, value, matrixElementIndex) -> matrix.addAndGetIndex(variable.getRow(), column, value));
-                    index++;
-                    eq = itEquation.hasNext() ? itEquation.next() : null;
-                }
-                while (eqArray != null && index == eqArray.getFirstColumn()) {
-                    eqArray.der((column, row, value, matrixElementIndex) -> matrix.addAndGetIndex(row, column, value));
-                    index += eqArray.getLength();
-                    eqArray = itEquationArray.hasNext() ? itEquationArray.next() : null;
-                }
-            }
-        }
-    }
+    private static final double PRESERVED_STRUCTURE_SOLUTION_TOLERANCE = 1e-10;
 
     /**
      * Random topology changes. As after a contingency in a security analysis, the buses disconnected from the slack bus
@@ -244,9 +213,12 @@ class JacobianMatrixReuseFuzzTest {
      */
     private static Stream<Arguments> cases() {
         return Stream.of(
-                Arguments.of(14, "dense", false, 150),
-                Arguments.of(14, "sparse", false, 150),
-                Arguments.of(118, "sparse", true, 75));
+                Arguments.of(14, "dense", false, 150, false),
+                Arguments.of(14, "sparse", false, 150, false),
+                Arguments.of(118, "sparse", true, 75, false),
+                Arguments.of(14, "dense", false, 150, true),
+                Arguments.of(14, "sparse", true, 150, true),
+                Arguments.of(118, "sparse", false, 75, true));
     }
 
     private static Network createNetwork(int busCount) {
@@ -329,9 +301,22 @@ class JacobianMatrixReuseFuzzTest {
         }
     }
 
-    @ParameterizedTest(name = "ieee{0} {1} vectorized={2} steps={3}")
+    /**
+     * Whether the structure is mapped onto the reference one with removed equations and variables, whose matrix is then
+     * not available.
+     */
+    private static boolean isMapped(JacobianMatrix<AcVariableType, AcEquationType> j) {
+        try {
+            j.getMatrix();
+            return false;
+        } catch (IllegalStateException e) {
+            return true;
+        }
+    }
+
+    @ParameterizedTest(name = "ieee{0} {1} vectorized={2} steps={3} preserveStructure={4}")
     @MethodSource("cases")
-    void testRandomChanges(int busCount, String factoryName, boolean vectorized, int steps) {
+    void testRandomChanges(int busCount, String factoryName, boolean vectorized, int steps, boolean preserveStructure) {
         Supplier<MatrixFactory> factory = "dense".equals(factoryName) ? DenseMatrixFactory::new : SparseMatrixFactory::new;
         LfNetwork network = Networks.load(createNetwork(busCount), new FirstSlackBusSelector()).getFirst();
         EquationSystem<AcVariableType, AcEquationType> equationSystem = vectorized
@@ -343,8 +328,10 @@ class JacobianMatrixReuseFuzzTest {
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory.get());
         CountingMatrixFactory noReuseMatrixFactory = new CountingMatrixFactory(factory.get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory);
-             JacobianMatrix<AcVariableType, AcEquationType> noReuse = new NoReuseJacobianMatrix(equationSystem, noReuseMatrixFactory)) {
+        double tolerance = preserveStructure ? PRESERVED_STRUCTURE_SOLUTION_TOLERANCE : SOLUTION_TOLERANCE;
+        int mappedSteps = 0;
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, preserveStructure);
+             JacobianMatrix<AcVariableType, AcEquationType> noReuse = new OracleJacobianMatrix<>(equationSystem, noReuseMatrixFactory)) {
             for (int step = 0; step < steps; step++) {
                 int changeCount = random.nextInt(3); // 0 to 2 topology changes, none: values only
                 for (int c = 0; c < changeCount; c++) {
@@ -386,10 +373,16 @@ class JacobianMatrixReuseFuzzTest {
                     actual = solveAll(j, size);
                     expected = solveAll(noReuse, size);
                 }
-                assertSameOutcomes(expected, actual, SOLUTION_TOLERANCE, "step " + step);
+                assertSameOutcomes(expected, actual, tolerance, "step " + step);
                 // at most the current and the reference LU decompositions are alive
                 assertTrue(matrixFactory.getDecompositions() - matrixFactory.getCloses() <= 2, "step " + step + ": LU decompositions alive");
+                // (the matrix is updated by the solves, unless they failed)
+                if (actual.stream().allMatch(double[].class::isInstance) && isMapped(j)) {
+                    mappedSteps++;
+                }
             }
+            // structures with removed equations and variables have been mapped onto the reference one
+            assertEquals(preserveStructure, mappedSteps > 0, "steps solved with a mapped structure");
 
             // the reference structure has been reused, values being re-factorized without pivot reuse
             assertTrue(matrixFactory.getDecompositions() < noReuseMatrixFactory.getDecompositions(), "full decompositions");

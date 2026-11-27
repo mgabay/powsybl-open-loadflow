@@ -510,6 +510,8 @@ public abstract class AbstractSecurityAnalysis<V extends Enum<V> & Quantity, E e
 
                 // save base state for later restoration after each contingency
                 NetworkState networkState = NetworkState.save(lfNetwork);
+                // and keep its Jacobian matrix and LU decomposition for a reuse when the structure is restored
+                context.getJacobianMatrix().useCurrentStructureAsReference();
 
                 // Reset parameters for next component
                 Consumer<P> componentParametersResetter = createParametersResetter(p);

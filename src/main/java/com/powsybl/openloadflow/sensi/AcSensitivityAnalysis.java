@@ -893,6 +893,8 @@ public class AcSensitivityAnalysis extends AbstractSensitivityAnalysis<AcVariabl
             }
 
             NetworkState networkState = NetworkState.save(lfNetwork);
+            // keep the base Jacobian matrix and LU decomposition for a reuse when the base structure is restored
+            context.getJacobianMatrix().useCurrentStructureAsReference();
 
             if (parameters.getOperatorStrategiesCalculationMode() != SensitivityOperatorStrategiesCalculationMode.NONE) {
                 List<Indexed<OperatorStrategy>> preContingencyOperatorStrategies = operatorStrategiesByContingencyId.getOrDefault(null, Collections.emptyList());

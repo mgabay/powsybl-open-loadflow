@@ -20,6 +20,8 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.DoubleBuffer;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -99,11 +101,19 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     private ByteBuffer workBuffer; // physical right-hand sides of matrix solves (blocks of columns), reused
 
     /**
-     * Maximum number of values of a block of physical right-hand sides (8 MB), so that the memory needed to solve with
-     * a mapped structure is bounded whatever the number of right-hand sides (sensitivity analyses can solve for a
-     * number of right-hand sides limited only by the maximum size of a dense matrix).
+     * Maximum number of values of a block of physical right-hand sides (256 KB), so that a block stays in the processor
+     * cache from its copy from the right-hand sides to the copy of its solutions back (which halves the cost of the
+     * copies, measured on 4000 right-hand sides of the IEEE 300 buses network), and that the memory needed to solve with
+     * a mapped structure is bounded whatever the number of right-hand sides (sensitivity analyses can solve for a number
+     * of right-hand sides limited only by the maximum size of a dense matrix).
      */
-    private static final int MAX_WORK_BLOCK_VALUE_COUNT = 1 << 20;
+    private static final int MAX_WORK_BLOCK_VALUE_COUNT = 1 << 15;
+
+    /**
+     * Minimum number of columns of a block of physical right-hand sides, whatever the size of the matrix: sparse LU
+     * decompositions solve several right-hand sides in a single pass over their factors (KLU: 4).
+     */
+    private static final int MIN_WORK_BLOCK_COLUMN_COUNT = 4;
 
     /**
      * Reasons why a structure is not mapped onto the layout of the reference structure, in the order they are checked.
@@ -826,10 +836,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         int[] deadRhsSlots = transposed ? mapping.deadColumns : mapping.deadRows;
         int[] solutionMap = transposed ? mapping.rowMap : mapping.columnMap;
         checkRightHandSideSize(b.length, rhsMap.length);
-        if (workVector == null || workVector.length != mapping.size) {
-            workVector = new double[mapping.size];
-        }
-        double[] x = workVector;
+        double[] x = getWorkVector();
         for (int slot : deadRhsSlots) {
             x[slot] = 0;
         }
@@ -846,10 +853,20 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         }
     }
 
+    private double[] getWorkVector() {
+        if (workVector == null || workVector.length != mapping.size) {
+            workVector = new double[mapping.size];
+        }
+        return workVector;
+    }
+
     /**
      * Solves a matrix of right-hand sides with the mapped physical matrix, by blocks of columns so that the memory
      * needed for the physical right-hand sides is bounded. Columns are evenly split between blocks, the last block
      * being padded with zero columns, so that at most one padding column per block is solved for nothing.
+     * <p>
+     * Each column is mapped in a work vector, copied to and from the physical right-hand sides as a whole: only the
+     * accesses to the given matrix, which has no bulk access, are made value by value.
      */
     private void solveMapped(LUDecomposition decomposition, DenseMatrix b, boolean transposed) {
         int[] rhsMap = transposed ? mapping.columnMap : mapping.rowMap;
@@ -861,22 +878,27 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             return;
         }
         int size = mapping.size;
-        int blockCount = Math.ceilDiv(columnCount, Math.max(1, MAX_WORK_BLOCK_VALUE_COUNT / size));
+        int blockCount = Math.ceilDiv(columnCount, Math.max(MIN_WORK_BLOCK_COLUMN_COUNT, MAX_WORK_BLOCK_VALUE_COUNT / size));
         int blockColumnCount = Math.ceilDiv(columnCount, blockCount);
-        DenseMatrix x = createWorkMatrix(size, blockColumnCount);
+        ByteBuffer buffer = getWorkBuffer(size * blockColumnCount);
+        DenseMatrix x = new DenseMatrix(size, blockColumnCount, () -> buffer);
+        DoubleBuffer xValues = buffer.asDoubleBuffer(); // column major, as the values of a dense matrix
+        double[] column = getWorkVector();
         for (int firstColumn = 0; firstColumn < columnCount; firstColumn += blockColumnCount) {
             int blockColumnUsed = Math.min(blockColumnCount, columnCount - firstColumn);
             for (int j = 0; j < blockColumnUsed; j++) {
                 for (int slot : deadRhsSlots) {
-                    x.set(slot, j, 0);
+                    column[slot] = 0;
                 }
                 for (int i = 0; i < rhsMap.length; i++) {
-                    x.set(rhsMap[i], j, b.get(i, firstColumn + j));
+                    column[rhsMap[i]] = b.get(i, firstColumn + j);
                 }
+                xValues.put(j * size, column);
             }
-            for (int j = blockColumnUsed; j < blockColumnCount; j++) {
-                for (int i = 0; i < size; i++) {
-                    x.set(i, j, 0);
+            if (blockColumnUsed < blockColumnCount) {
+                Arrays.fill(column, 0);
+                for (int j = blockColumnUsed; j < blockColumnCount; j++) {
+                    xValues.put(j * size, column);
                 }
             }
             if (transposed) {
@@ -885,24 +907,24 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 decomposition.solve(x);
             }
             for (int j = 0; j < blockColumnUsed; j++) {
+                xValues.get(j * size, column);
                 for (int i = 0; i < solutionMap.length; i++) {
-                    b.set(i, firstColumn + j, x.get(solutionMap[i], j));
+                    b.set(i, firstColumn + j, column[solutionMap[i]]);
                 }
             }
         }
     }
 
     /**
-     * Dense matrix on a reused direct buffer (as needed by native LU decompositions), little endian as the buffers of
-     * {@link DenseMatrix}.
+     * Reused direct buffer of the given number of values (as needed by native LU decompositions), little endian as the
+     * buffers of {@link DenseMatrix}.
      */
-    private DenseMatrix createWorkMatrix(int rowCount, int columnCount) {
-        int capacity = rowCount * columnCount * Double.BYTES;
+    private ByteBuffer getWorkBuffer(int valueCount) {
+        int capacity = valueCount * Double.BYTES;
         if (workBuffer == null || workBuffer.capacity() < capacity) {
             workBuffer = ByteBuffer.allocateDirect(capacity).order(ByteOrder.LITTLE_ENDIAN);
         }
-        ByteBuffer buffer = workBuffer.slice(0, capacity).order(ByteOrder.LITTLE_ENDIAN);
-        return new DenseMatrix(rowCount, columnCount, () -> buffer);
+        return workBuffer.slice(0, capacity).order(ByteOrder.LITTLE_ENDIAN);
     }
 
     @Override

@@ -43,6 +43,10 @@ public class AcJacobianMatrix extends JacobianMatrix<AcVariableType, AcEquationT
         }
     };
 
+    /**
+     * @param preserveStructure whether the matrix preserves its structure, see
+     *                          {@link JacobianMatrix#JacobianMatrix(EquationSystem, MatrixFactory, boolean, boolean)}
+     */
     public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
                             LfNetwork network, boolean preserveStructure) {
         super(equationSystem, matrixFactory, true, preserveStructure);
@@ -50,6 +54,9 @@ public class AcJacobianMatrix extends JacobianMatrix<AcVariableType, AcEquationT
         network.addListener(networkListener);
     }
 
+    /**
+     * Creates a Jacobian matrix that does not preserve its structure, kept for API compatibility.
+     */
     public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
                             LfNetwork network) {
         this(equationSystem, matrixFactory, network, false);

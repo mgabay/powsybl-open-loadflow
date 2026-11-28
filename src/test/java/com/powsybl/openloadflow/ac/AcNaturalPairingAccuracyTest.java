@@ -84,7 +84,7 @@ class AcNaturalPairingAccuracyTest {
         double maxError = 0;
         try (var targetVector = new AcTargetVector(lfNetwork, equationSystem);
              var equationVector = new EquationVector<>(equationSystem);
-             var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory())) {
+             var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory(), true, true)) {
             for (int iteration = 0; iteration < NEWTON_ITERATIONS; iteration++) {
                 double[] mismatch = equationVector.getArray().clone();
                 Vectors.minus(mismatch, targetVector.getArray());

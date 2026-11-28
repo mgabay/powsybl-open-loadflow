@@ -202,7 +202,8 @@ class AcPairingInvariantsTest {
         LoadFlowParameters parameters = new LoadFlowParameters().setUseReactiveLimits(false).setDistributedSlack(false);
         variant.parametersSetter.accept(parameters);
         OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters)
-                .setSlackBusSelectionMode(SlackBusSelectionMode.FIRST);
+                .setSlackBusSelectionMode(SlackBusSelectionMode.FIRST)
+                .setJacobianNaturalPairing(OpenLoadFlowParameters.JacobianNaturalPairingMode.ENABLED);
         variant.extensionSetter.accept(parametersExt);
         AcLoadFlowParameters acParameters = OpenLoadFlowParameters.createAcParameters(network, parameters, parametersExt,
                 matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>());

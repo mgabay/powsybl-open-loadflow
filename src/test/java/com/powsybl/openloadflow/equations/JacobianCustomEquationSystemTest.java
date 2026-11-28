@@ -166,7 +166,7 @@ class JacobianCustomEquationSystemTest {
     @MethodSource("factories")
     void testStructuralPairsOfCustomEquations(MatrixFactory matrixFactory) {
         createSystem();
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             JacobianSolverLayout layout = j.getSolverLayout();
             int[] columnPositions = columnPositionsOrIdentity(layout, 5);
             int[] rowPositions = rowPositionsOrIdentity(layout, 5);
@@ -198,7 +198,7 @@ class JacobianCustomEquationSystemTest {
     @MethodSource("factories")
     void testSolutionOfCustomSystem(MatrixFactory matrixFactory) {
         createSystem();
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             j.getMatrix(); // numbers the equations and variables
             double[] b = new double[5];
             b[column(CustomEquationType.TARGET, 0)] = 1;
@@ -228,7 +228,7 @@ class JacobianCustomEquationSystemTest {
         // LAW(0) -> X0 (it depends on X0): TARGET(0) then cannot get X0 through S1
         boolean[] modelPairAccepted = new boolean[1];
         equationSystem.setVariablePairing(context -> modelPairAccepted[0] = context.pair(CustomEquationType.LAW, 0, CustomVariableType.X, 0));
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             JacobianSolverLayout layout = j.getSolverLayout();
             assertTrue(modelPairAccepted[0]);
             int[] columnPositions = columnPositionsOrIdentity(layout, 5);
@@ -252,7 +252,7 @@ class JacobianCustomEquationSystemTest {
     @MethodSource("factories")
     void testStructureChangeRecomputesPairing(MatrixFactory matrixFactory) {
         createSystem();
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             // fully paired (S1, S2 and the completion), in model order: identity layout
             assertNull(j.getSolverLayout());
             JacobianLayoutInvariants.check(j, TOLERANCE);
@@ -278,7 +278,7 @@ class JacobianCustomEquationSystemTest {
     @MethodSource("factories")
     void testPairedEntryDeactivatedByTerm(MatrixFactory matrixFactory) {
         createSystem();
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             JacobianLayoutInvariants.check(j, TOLERANCE);
             var law = equationSystem.getEquation(0, CustomEquationType.LAW).orElseThrow();
             law.getTerms().stream().filter(t -> t.getVariables().get(0).getType() == CustomVariableType.Z).findFirst().orElseThrow().setActive(false);
@@ -310,7 +310,7 @@ class JacobianCustomEquationSystemTest {
         // proportional equations: S2 pairs each with the variable of its bus, the matrix is numerically singular
         addEquation(CustomEquationType.TARGET, 0, term(CustomVariableType.X, 0, 1), term(CustomVariableType.X, 1, 1));
         addEquation(CustomEquationType.TARGET, 1, term(CustomVariableType.X, 0, 2), term(CustomVariableType.X, 1, 2));
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             double[] b = {1, 2};
             assertThrows(MatrixException.class, () -> j.solveTransposed(b));
         }
@@ -324,8 +324,8 @@ class JacobianCustomEquationSystemTest {
     @MethodSource("factories")
     void testTwoJacobianMatricesOnTheSameSystem(MatrixFactory matrixFactory) {
         createSystem();
-        try (var j1 = new JacobianMatrix<>(equationSystem, matrixFactory);
-             var j2 = new JacobianMatrix<>(equationSystem, new DenseMatrixFactory())) {
+        try (var j1 = new JacobianMatrix<>(equationSystem, matrixFactory, true, true);
+             var j2 = new JacobianMatrix<>(equationSystem, new DenseMatrixFactory(), true, true)) {
             double[] b1 = {1, 2, 3, 4, 5};
             double[] b2 = b1.clone();
             j1.solveTransposed(b1);

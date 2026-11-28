@@ -64,8 +64,10 @@ class AcEquationVariablePairingTest {
         parameters = new LoadFlowParameters()
                 .setUseReactiveLimits(false)
                 .setDistributedSlack(false);
+        // pairing enabled whatever the matrix factory (AUTO would leave the dense LU unpaired)
         parametersExt = OpenLoadFlowParameters.create(parameters)
-                .setSlackBusSelectionMode(SlackBusSelectionMode.FIRST);
+                .setSlackBusSelectionMode(SlackBusSelectionMode.FIRST)
+                .setJacobianNaturalPairing(OpenLoadFlowParameters.JacobianNaturalPairingMode.ENABLED);
     }
 
     private Run run(Network network, boolean modelPairing, boolean runLoadFlow) {

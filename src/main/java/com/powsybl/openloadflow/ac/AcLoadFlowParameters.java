@@ -72,6 +72,7 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
     public AcLoadFlowParameters(AcLoadFlowParameters other) {
         super(new LfNetworkParameters(other.networkParameters), other.matrixFactory);
         this.slackDistributionFailureBehavior = other.slackDistributionFailureBehavior;
+        this.jacobianNaturalPairing = other.jacobianNaturalPairing;
         this.equationSystemCreationParameters = other.equationSystemCreationParameters;
         this.acSolverParameters = other.acSolverParameters;
         this.outerLoops = other.outerLoops;
@@ -229,6 +230,7 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
                 ", outerLoops=" + outerLoops.stream().map(outerLoop -> outerLoop.getClass().getSimpleName()).toList() +
                 ", maxOuterLoopIterations=" + maxOuterLoopIterations +
                 ", matrixFactory=" + matrixFactory.getClass().getSimpleName() +
+                ", jacobianNaturalPairing=" + jacobianNaturalPairing +
                 ", voltageInitializer=" + voltageInitializer.getClass().getSimpleName() +
                 ", asymmetrical=" + asymmetrical +
                 ", slackDistributionFailureBehavior=" + slackDistributionFailureBehavior.name() +

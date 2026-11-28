@@ -700,6 +700,25 @@ AC load flow solver engine. Currently, it can be one of:
 
 The default value is `NEWTON_RAPHSON`.
 
+(param-lf-jacobian-natural-pairing)=
+#### jacobianNaturalPairing
+Whether the Jacobian matrix is given to the LU decomposition permuted so that each equation lies on the diagonal with the variable it naturally
+determines (see [Equation system solving](loadflow.md#equation-system-solving)). This makes the solves of a sparse LU more accurate without
+changing the equation system nor its solution. It can be one of:
+- `AUTO`: the Jacobian of AC load flows (balanced or asymmetrical, and so of AC security and sensitivity analyses) is permuted when the LU
+  decomposition is sparse (KLU). The other linear systems are left in model numbering: the dense LU chooses its pivots by value (partial pivoting),
+  so the order of the rows and columns does not matter to it; the model numbering of DC systems already puts most natural pairs on the diagonal,
+  so that the small accuracy gain would not pay for the permutation of the right-hand side and of the solution at each solve; the voltage
+  initializers solve their linear system once; and the Newton-Krylov solver factorizes the Jacobian itself (only the solves of its incremental
+  outer loops would be permuted, at the cost of a second copy of the Jacobian updated at each iteration);
+- `ENABLED`: the Jacobian of AC and DC load flows (and so of security and sensitivity analyses) and of the voltage initializers is permuted,
+  whatever the LU decomposition and the AC solver;
+- `DISABLED`: the Jacobian is decomposed in the order of its equations and variables.
+
+The fast decoupled solver never permutes its own matrices.
+
+The default value is `AUTO`.
+
 ### TransformerVoltageControl
 (param-lf-generator-voltage-control-min-nominal-voltage)=
 #### generatorVoltageControlMinNominalVoltage

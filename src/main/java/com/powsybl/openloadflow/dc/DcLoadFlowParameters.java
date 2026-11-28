@@ -115,6 +115,7 @@ public class DcLoadFlowParameters extends AbstractLoadFlowParameters<DcLoadFlowP
                 "networkParameters=" + networkParameters +
                 ", equationSystemCreationParameters=" + equationSystemCreationParameters +
                 ", matrixFactory=" + matrixFactory.getClass().getSimpleName() +
+                ", jacobianNaturalPairing=" + jacobianNaturalPairing +
                 ", distributedSlack=" + distributedSlack +
                 ", balanceType=" + balanceType +
                 ", setVToNan=" + setVToNan +

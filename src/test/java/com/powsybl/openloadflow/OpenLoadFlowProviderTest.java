@@ -78,7 +78,7 @@ class OpenLoadFlowProviderTest {
                 "generatorsWithZeroMwTargetAreNotStarted=true, isAcDcNetwork=false, detailedReport=false, " +
                 "allowNonLinearShuntZeroSection=true), equationSystemCreationParameters=DcEquationSystemCreationParameters(updateFlows=true, " +
                 "forcePhaseControlOffAndAddAngle1Var=true, useTransformerRatio=true, dcApproximationType=IGNORE_R), matrixFactory=DenseMatrixFactory, " +
-                "distributedSlack=true, balanceType=PROPORTIONAL_TO_GENERATION_P_MAX, setVToNan=true, maxOuterLoopIterations=20)",
+                "jacobianNaturalPairing=false, distributedSlack=true, balanceType=PROPORTIONAL_TO_GENERATION_P_MAX, setVToNan=true, maxOuterLoopIterations=20)",
                 dcParameters.toString());
     }
 
@@ -106,7 +106,7 @@ class OpenLoadFlowProviderTest {
                 "lineSearchStateVectorScalingMaxIteration=10, lineSearchStateVectorScalingStepFold=1.3333333333333333, " +
                 "maxVoltageChangeStateVectorScalingMaxDv=0.1, maxVoltageChangeStateVectorScalingMaxDphi=0.17453292519943295), " +
                 "outerLoops=[DistributedSlackOuterLoop, AcHvdcAcEmulationLimitsOuterLoop, AcDcConverterPowerLimitsOuterLoop, MonitoringVoltageOuterLoop, ReactiveLimitsOuterLoop], " +
-                "maxOuterLoopIterations=20, matrixFactory=DenseMatrixFactory, voltageInitializer=UniformValueVoltageInitializer, " +
+                "maxOuterLoopIterations=20, matrixFactory=DenseMatrixFactory, jacobianNaturalPairing=false, voltageInitializer=UniformValueVoltageInitializer, " +
                 "asymmetrical=false, slackDistributionFailureBehavior=FAIL, solverFactory=NewtonRaphsonFactory, detailedReport=false, " +
                 "voltageRemoteControlRobustMode=true, minRealisticVoltage=0.5, maxRealisticVoltage=2.0, minNominalVoltageRealisticVoltageCheck=0.0, " +
                 "fixVoltageTargets=false, vectorized=true, voltageInitReport=true)",
@@ -139,7 +139,7 @@ class OpenLoadFlowProviderTest {
     void specificParametersTest() {
         OpenLoadFlowProvider provider = new OpenLoadFlowProvider();
 
-        assertEquals(84, provider.getSpecificParameters().size());
+        assertEquals(85, provider.getSpecificParameters().size());
 
         LoadFlowParameters parameters = new LoadFlowParameters();
 
@@ -165,7 +165,7 @@ class OpenLoadFlowProviderTest {
         Map<String, String> map = provider.createMapFromSpecificParameters(parametersExt);
         // Null values are not serialized by the provider
         long nullValueCount = parametersExt.toMap().values().stream().filter(Objects::isNull).count();
-        assertEquals(84, map.size() + nullValueCount);
+        assertEquals(85, map.size() + nullValueCount);
         assertEquals(3, nullValueCount); // debugDir, outerLoopNames and networkCacheScope are nullable
         assertEquals(provider.getRawSpecificParameters().size(), map.size() + nullValueCount);
     }

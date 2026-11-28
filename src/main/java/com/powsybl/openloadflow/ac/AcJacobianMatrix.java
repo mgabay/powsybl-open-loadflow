@@ -43,9 +43,20 @@ public class AcJacobianMatrix extends JacobianMatrix<AcVariableType, AcEquationT
         }
     };
 
+    /**
+     * An AC Jacobian matrix without natural pairing: the LU decomposition gets the Jacobian in model numbering.
+     */
     public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
                             LfNetwork network) {
-        super(equationSystem, matrixFactory);
+        this(equationSystem, matrixFactory, network, false);
+    }
+
+    /**
+     * @param naturalPairing see {@link JacobianMatrix#JacobianMatrix(EquationSystem, MatrixFactory, boolean, boolean)}
+     */
+    public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
+                            LfNetwork network, boolean naturalPairing) {
+        super(equationSystem, matrixFactory, true, naturalPairing);
         this.network = Objects.requireNonNull(network);
         network.addListener(networkListener);
     }

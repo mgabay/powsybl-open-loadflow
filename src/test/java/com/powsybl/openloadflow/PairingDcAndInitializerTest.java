@@ -69,7 +69,9 @@ class PairingDcAndInitializerTest {
 
     private static double[] solveDc(Network network, MatrixFactory matrixFactory, boolean[] hasLayout) {
         LoadFlowParameters parameters = new LoadFlowParameters().setDc(true).setDistributedSlack(false);
-        OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters).setSlackBusSelectionMode(SlackBusSelectionMode.MOST_MESHED);
+        // pairing enabled for every system and matrix factory (AUTO would leave DC systems and the dense LU unpaired)
+        OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters).setSlackBusSelectionMode(SlackBusSelectionMode.MOST_MESHED)
+                .setJacobianNaturalPairing(OpenLoadFlowParameters.JacobianNaturalPairingMode.ENABLED);
         DcLoadFlowParameters dcParameters = OpenLoadFlowParameters.createDcParameters(parameters, parametersExt, matrixFactory,
                 new EvenShiloachGraphDecrementalConnectivityFactory<>(), false);
         LfNetwork lfNetwork = Networks.load(network, dcParameters.getNetworkParameters()).get(0);
@@ -101,9 +103,12 @@ class PairingDcAndInitializerTest {
         assertEquals("zeroImpedance".equals(network.name()), denseLayout[0], "layout of " + network);
     }
 
+    /**
+     * Initial voltage magnitudes, with the natural pairing (which is only applied to this system when enabled).
+     */
     private static double[] magnitudes(Network network, MatrixFactory matrixFactory) {
         LfNetwork lfNetwork = LfNetwork.load(network, new LfNetworkLoaderImpl(), new LfNetworkParameters().setSlackBusSelector(new FirstSlackBusSelector())).get(0);
-        VoltageMagnitudeInitializer initializer = new VoltageMagnitudeInitializer(false, matrixFactory, LfNetworkParameters.LOW_IMPEDANCE_THRESHOLD_DEFAULT_VALUE);
+        VoltageMagnitudeInitializer initializer = new VoltageMagnitudeInitializer(false, matrixFactory, LfNetworkParameters.LOW_IMPEDANCE_THRESHOLD_DEFAULT_VALUE, true);
         initializer.prepare(lfNetwork, ReportNode.NO_OP);
         return lfNetwork.getBuses().stream().mapToDouble(initializer::getMagnitude).toArray();
     }
@@ -147,7 +152,7 @@ class PairingDcAndInitializerTest {
     void testVoltageMagnitudeInitializerPublishedValues() {
         Network network = EurostagFactory.fix(EurostagTutorialExample1Factory.create());
         LfNetwork lfNetwork = LfNetwork.load(network, new LfNetworkLoaderImpl(), new LfNetworkParameters().setSlackBusSelector(new FirstSlackBusSelector())).get(0);
-        VoltageMagnitudeInitializer initializer = new VoltageMagnitudeInitializer(false, new SparseMatrixFactory(), LfNetworkParameters.LOW_IMPEDANCE_THRESHOLD_DEFAULT_VALUE);
+        VoltageMagnitudeInitializer initializer = new VoltageMagnitudeInitializer(false, new SparseMatrixFactory(), LfNetworkParameters.LOW_IMPEDANCE_THRESHOLD_DEFAULT_VALUE, true);
         initializer.prepare(lfNetwork, ReportNode.NO_OP);
         assertEquals(1.020833, initializer.getMagnitude(lfNetwork.getBusById("VLGEN_0")), 1e-6);
         assertEquals(1.074561, initializer.getMagnitude(lfNetwork.getBusById("VLHV1_0")), 1e-6);

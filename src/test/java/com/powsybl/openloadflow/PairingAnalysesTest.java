@@ -15,6 +15,8 @@ import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
 import com.powsybl.iidm.network.Branch;
 import com.powsybl.iidm.network.Generator;
 import com.powsybl.iidm.network.Network;
+import com.powsybl.iidm.network.SwitchKind;
+import com.powsybl.iidm.network.test.FourSubstationsNodeBreakerFactory;
 import com.powsybl.loadflow.LoadFlow;
 import com.powsybl.loadflow.LoadFlowParameters;
 import com.powsybl.loadflow.LoadFlowResult;
@@ -177,6 +179,11 @@ class PairingAnalysesTest {
         for (Branch<?> branch : network.getBranches()) {
             contingencies.add(Contingency.branch(branch.getId()));
         }
+        return runSecurityAnalysis(network, matrixFactory, dc, reactiveLimits, threadCount, contingencies);
+    }
+
+    private static SecurityAnalysisResult runSecurityAnalysis(Network network, MatrixFactory matrixFactory, boolean dc, boolean reactiveLimits, int threadCount,
+                                                              List<Contingency> contingencies) {
         Set<String> branchIds = new HashSet<>();
         network.getBranches().forEach(b -> branchIds.add(b.getId()));
         Set<String> voltageLevelIds = new HashSet<>();
@@ -274,6 +281,26 @@ class PairingAnalysesTest {
     @MethodSource("controlNetworksAndFactories")
     void testAcSecurityAnalysisWithControls(NamedNetwork network, MatrixFactory matrixFactory) {
         checkSecurityAnalysis(network, matrixFactory, false, true, 1);
+    }
+
+    /**
+     * Breaker contingencies on a node-breaker network: the security analysis retains the breakers as zero impedance
+     * branches, and each opening changes the zero impedance spanning trees, hence the tree orientation of the pairing.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("factories")
+    void testAcSecurityAnalysisWithBreakerContingencies(MatrixFactory matrixFactory) {
+        Supplier<Network> supplier = FourSubstationsNodeBreakerFactory::create;
+        List<Contingency> contingencies = supplier.get().getSwitchStream()
+                .filter(sw -> sw.getKind() == SwitchKind.BREAKER && !sw.isOpen())
+                .map(sw -> Contingency.builder(sw.getId()).addSwitch(sw.getId()).build())
+                .toList();
+        assertFalse(contingencies.isEmpty());
+        SecurityAnalysisResult[] reference = new SecurityAnalysisResult[1];
+        PairingTestHook.with(Mode.STRUCTURAL_ONLY, () -> reference[0] = runSecurityAnalysis(supplier.get(), matrixFactory, false, true, 1, contingencies));
+        SecurityAnalysisResult[] paired = new SecurityAnalysisResult[1];
+        PairingTestHook.with(Mode.NONE, () -> paired[0] = runSecurityAnalysis(supplier.get(), matrixFactory, false, true, 1, contingencies));
+        assertSameSecurityAnalysis(reference[0], paired[0], "FourSubstationsNodeBreaker");
     }
 
     @ParameterizedTest(name = "{0} {1}")

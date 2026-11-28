@@ -80,8 +80,8 @@ class AcPairingInvariantsTest {
 
     private static final AtomicInteger SKIPPED_NETWORKS = new AtomicInteger();
 
-    private static void checkInvariants(AcLoadFlowContext context, Variant variant) {
-        int pairCount = JacobianLayoutInvariants.check(context.getJacobianMatrix(), variant.residualTolerance);
+    private static void checkInvariants(AcLoadFlowContext context) {
+        int pairCount = JacobianLayoutInvariants.check(context.getJacobianMatrix(), RESIDUAL_TOLERANCE);
         CHECKED_STRUCTURES.incrementAndGet();
         if (pairCount > 0) {
             CHECKED_LAYOUTS.incrementAndGet();
@@ -181,31 +181,16 @@ class AcPairingInvariantsTest {
                 .setMaxSlackBusCount(2)),
         // not allowed with AC/DC networks of several synchronous components: such networks are skipped
         AREA_INTERCHANGE(p -> { }, e -> e.setAreaInterchangeControl(true)),
-        // positive, negative and zero sequence equations (spec D8: no built-in rule for the sequence currents)
-        ASYMMETRICAL(p -> { }, e -> e.setAsymmetrical(true), 1e-6);
-
-        /**
-         * Bound of the normwise relative residual of the solves on the model matrix. A backward stable LU gives 1e-15
-         * to 1e-13 on Jacobians of these sizes (a few hundreds of unknowns); KLU with its pivot threshold 1e-3 may
-         * lose up to 3 more digits on the worst structures, hence 1e-10. The asymmetrical Jacobian has badly scaled
-         * sequence equations: refactorizations of KLU that reuse stale pivots reach 1e-7 there with or without the
-         * pairing (measured on the four node networks of AsymmetricalLoadFlowTest: 1.7e-8 paired, 1.6e-7 with the
-         * structural pairing only), hence 1e-6.
-         */
-        private final double residualTolerance;
+        // positive, negative and zero sequence equations
+        ASYMMETRICAL(p -> { }, e -> e.setAsymmetrical(true));
 
         private final Consumer<LoadFlowParameters> parametersSetter;
 
         private final Consumer<OpenLoadFlowParameters> extensionSetter;
 
         Variant(Consumer<LoadFlowParameters> parametersSetter, Consumer<OpenLoadFlowParameters> extensionSetter) {
-            this(parametersSetter, extensionSetter, RESIDUAL_TOLERANCE);
-        }
-
-        Variant(Consumer<LoadFlowParameters> parametersSetter, Consumer<OpenLoadFlowParameters> extensionSetter, double residualTolerance) {
             this.parametersSetter = parametersSetter;
             this.extensionSetter = extensionSetter;
-            this.residualTolerance = residualTolerance;
         }
     }
 
@@ -240,11 +225,11 @@ class AcPairingInvariantsTest {
                 AcStateVectorUtil.initStateVector(lfNetwork, context.getEquationSystem(),
                         acParameters.getVoltageInitializer());
                 if (modelPairing) {
-                    checkInvariants(context, variant);
+                    checkInvariants(context);
                 }
                 AcLoadFlowResult result = new AcloadFlowEngine(context).run();
                 if (modelPairing && result.getSolverStatus() == AcSolverStatus.CONVERGED) {
-                    checkInvariants(context, variant);
+                    checkInvariants(context);
                 }
                 outcomes.add(new Outcome(lfNetwork, result.getSolverStatus(), result.getSolverIterations(), result.getOuterLoopIterations()));
             }

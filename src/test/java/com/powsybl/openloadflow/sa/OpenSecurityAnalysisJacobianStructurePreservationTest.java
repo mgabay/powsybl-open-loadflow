@@ -161,7 +161,8 @@ class OpenSecurityAnalysisJacobianStructurePreservationTest {
                 .setComputationManager(computationManager)
                 .setSecurityAnalysisParameters(parameters)
                 .setOperatorStrategies(operatorStrategies)
-                .setActions(createActions())
+                // the actions refer to branches of the IEEE 14 buses network
+                .setActions(operatorStrategies.isEmpty() ? List.of() : createActions())
                 .setMonitors(List.of(new StateMonitor(ContingencyContext.all(), branchIds, voltageLevelIds, Collections.emptySet())));
         return JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () ->
                 new OpenSecurityAnalysisProvider(matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>())
@@ -359,5 +360,31 @@ class OpenSecurityAnalysisJacobianStructurePreservationTest {
         assertCloseResults(network, withoutPreservation, result, Tolerances.ROUNDING);
         assertCloseNetworkResults(network, withoutPreservation.getPreContingencyResult().getNetworkResult(),
                 result.getPreContingencyResult().getNetworkResult(), Tolerances.ROUNDING, "pre-contingency");
+    }
+
+    /**
+     * IEEE 118 and 300 buses networks with KLU, outages of their first 150 branches, some of them losing buses (5 and 20
+     * full decompositions avoided), with reactive limits and slack distribution: same statuses (including load flows
+     * that do not converge on the 300 buses network) and same results within rounding tolerances as without
+     * preservation; with preservation, exactly the same results on 3 threads and in the reverse order.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {118, 300})
+    void testLargerNetworks(int busCount) {
+        Network network = busCount == 118 ? IeeeCdfNetworkFactory.create118() : IeeeCdfNetworkFactory.create300();
+        List<Contingency> contingencies = network.getBranchStream().limit(150).map(branch -> Contingency.branch(branch.getId())).toList();
+        SecurityAnalysisResult withoutPreservation = run(network, contingencies, new SparseMatrixFactory(), 1, false);
+        SecurityAnalysisResult result = run(network, contingencies, new SparseMatrixFactory(), 1, true);
+        assertEquals(contingencies.size(), result.getPostContingencyResults().size());
+        assertEquals(busCount == 300, result.getPostContingencyResults().stream()
+                .anyMatch(r -> r.getStatus() == PostContingencyComputationStatus.MAX_ITERATION_REACHED));
+        assertCloseResults(network, withoutPreservation, result, Tolerances.ROUNDING);
+        assertCloseNetworkResults(network, withoutPreservation.getPreContingencyResult().getNetworkResult(),
+                result.getPreContingencyResult().getNetworkResult(), Tolerances.ROUNDING, "pre-contingency");
+
+        assertCloseResults(network, result, run(network, contingencies, new SparseMatrixFactory(), 3, true), Tolerances.EXACT);
+        List<Contingency> reversed = new ArrayList<>(contingencies);
+        Collections.reverse(reversed);
+        assertCloseResults(network, result, run(network, reversed, new SparseMatrixFactory(), 1, true), Tolerances.EXACT);
     }
 }

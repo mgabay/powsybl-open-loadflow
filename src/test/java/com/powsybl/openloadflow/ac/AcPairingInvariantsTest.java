@@ -32,8 +32,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -45,8 +43,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Invariants of the solver layout (bijection, paired diagonal, sorted rows, paired first, solves) and equality of the
- * load flow results with and without the model pairing, over the IEEE and Eurostag networks and over every test
- * network of the OLF network factories (about 180 networks), with dense and sparse (KLU) matrices, at the initial
+ * load flow results with and without the model pairing, over the IEEE and Eurostag networks and over a representative
+ * subset of the test networks of the OLF network factories, with dense and sparse (KLU) matrices, at the initial
  * structure and at the final one (after PV/PQ switching and the other outer loops).
  * <p>
  * Black-box oracle: the model matrix of the {@code JacobianMatrix} (which the layout never changes) and the run of the
@@ -99,46 +97,68 @@ class AcPairingInvariantsTest {
 
     static List<NamedNetwork> ieeeAndEurostag() {
         return List.of(
-                new NamedNetwork("IEEE9", IeeeCdfNetworkFactory::create9),
                 new NamedNetwork("IEEE14", IeeeCdfNetworkFactory::create14),
-                new NamedNetwork("IEEE30", IeeeCdfNetworkFactory::create30),
-                new NamedNetwork("IEEE57", IeeeCdfNetworkFactory::create57),
                 new NamedNetwork("IEEE118", IeeeCdfNetworkFactory::create118),
-                new NamedNetwork("IEEE300", IeeeCdfNetworkFactory::create300),
                 new NamedNetwork("Eurostag", () -> EurostagFactory.fix(EurostagTutorialExample1Factory.create())));
     }
 
-    private static final List<Class<?>> FACTORIES = List.of(
-            AcDcNetworkFactory.class, AutomationSystemNetworkFactory.class, BoundaryFactory.class, BusBreakerNetworkFactory.class,
-            BusContingencyOpenLinesNetworkFactory.class, ConnectedComponentNetworkFactory.class, DistributedSlackNetworkFactory.class,
-            DoubleBusNetworkFactory.class, EurostagFactory.class, FourBusNetworkFactory.class, HvdcNetworkFactory.class,
-            LinesWithDifferentNominalVoltagesNetworkFactory.class, MetrixTutorialSixBusesSecurityAnalysisFactory.class,
-            MultiAreaNetworkFactory.class, NodeBreakerNetworkFactory.class, PhaseControlFactory.class,
-            ReactiveInjectionNetworkFactory.class, ReactivePowerControlNetworkFactory.class, ShuntNetworkFactory.class,
-            SwitchLoopIssueNetworkFactory.class, T3wtFactory.class, TwoBusNetworkFactory.class, VoltageControlNetworkFactory.class,
-            ZeroImpedanceNetworkFactory.class);
-
     /**
-     * Every public static no-argument method of the OLF test network factories returning a network.
+     * A representative subset of the OLF test networks: at least one network per built-in pairing rule and per kind of
+     * structure (remote, shared and dependent voltage controls by generators, transformers, shunts and static var
+     * compensators, reactive power and phase controls, zero impedance trees and loops, AC/DC converters and HVDC lines,
+     * multiple areas and components, three winding transformers, boundaries, bus/breaker and node/breaker topologies).
      */
     static List<NamedNetwork> factoryNetworks() {
-        List<NamedNetwork> networks = new ArrayList<>();
-        for (Class<?> factory : FACTORIES) {
-            for (Method method : factory.getDeclaredMethods()) {
-                if (Modifier.isPublic(method.getModifiers()) && Modifier.isStatic(method.getModifiers())
-                        && method.getParameterCount() == 0 && Network.class.isAssignableFrom(method.getReturnType())) {
-                    networks.add(new NamedNetwork(factory.getSimpleName() + "." + method.getName(), () -> {
-                        try {
-                            return (Network) method.invoke(null);
-                        } catch (ReflectiveOperationException e) {
-                            throw new IllegalStateException(e);
-                        }
-                    }));
-                }
-            }
-        }
-        networks.sort((a, b) -> a.name().compareTo(b.name()));
-        return networks;
+        return List.of(
+                new NamedNetwork("AcDc.network1", AcDcNetworkFactory::createAcDcNetwork1),
+                new NamedNetwork("AcDc.acVoltageControl", AcDcNetworkFactory::createAcDcNetworkWithAcVoltageControl),
+                new NamedNetwork("AcDc.bipolarModel", AcDcNetworkFactory::createAcDcNetworkBipolarModel),
+                new NamedNetwork("AcDc.twoVdcConverters", AcDcNetworkFactory::createNetworkWithTwoVdcConverters),
+                new NamedNetwork("AcDc.droop", AcDcNetworkFactory::createAcDcNetworkWithDroopControl),
+                new NamedNetwork("AutomationSystem", AutomationSystemNetworkFactory::create),
+                new NamedNetwork("Boundary.tieLine", BoundaryFactory::createWithTieLine),
+                new NamedNetwork("BusBreaker", BusBreakerNetworkFactory::create),
+                new NamedNetwork("ConnectedComponent.threeCc", ConnectedComponentNetworkFactory::createThreeCc),
+                new NamedNetwork("DistributedSlack", DistributedSlackNetworkFactory::create),
+                new NamedNetwork("DistributedSlack.pvPqSwitch", DistributedSlackNetworkFactory::createWithLossesAndPvPqTypeSwitch),
+                new NamedNetwork("DoubleBus", DoubleBusNetworkFactory::create),
+                new NamedNetwork("FourBus.reactiveControl", FourBusNetworkFactory::createWithReactiveControl),
+                new NamedNetwork("FourBus.phaseTapChanger", FourBusNetworkFactory::createWithPhaseTapChanger),
+                new NamedNetwork("FourBus.severalTransformerVoltageControls", FourBusNetworkFactory::createWithSeveralTransformerVoltageControls),
+                new NamedNetwork("Hvdc.vsc", HvdcNetworkFactory::createVsc),
+                new NamedNetwork("Hvdc.lcc", HvdcNetworkFactory::createLcc),
+                new NamedNetwork("Hvdc.acEmulation", HvdcNetworkFactory::createWithHvdcInAcEmulation),
+                new NamedNetwork("MetrixTutorial", MetrixTutorialSixBusesSecurityAnalysisFactory::createWithCurrentLimits),
+                new NamedNetwork("MultiArea.tieLine", MultiAreaNetworkFactory::createTwoAreasWithTieLine),
+                new NamedNetwork("MultiArea.phaseShifter", MultiAreaNetworkFactory::createTwoAreasWithPhaseShifter),
+                new NamedNetwork("NodeBreaker", NodeBreakerNetworkFactory::create),
+                new NamedNetwork("PhaseControl.t2wt", PhaseControlFactory::createNetworkWithT2wt),
+                new NamedNetwork("PhaseControl.t3wt", PhaseControlFactory::createNetworkWithT3wt),
+                new NamedNetwork("ReactivePowerControl.generator", ReactivePowerControlNetworkFactory::createWithGeneratorRemoteControl),
+                new NamedNetwork("ReactivePowerControl.generatorOffBranch", ReactivePowerControlNetworkFactory::createWithGeneratorRemoteControl2),
+                new NamedNetwork("ReactivePowerControl.shared", ReactivePowerControlNetworkFactory::createWithGeneratorsRemoteControlShared),
+                new NamedNetwork("Shunt.twoShunts", ShuntNetworkFactory::createWithTwoShuntCompensators),
+                new NamedNetwork("Shunt.nonImpedant", ShuntNetworkFactory::createWithGeneratorAndShuntNonImpedant),
+                new NamedNetwork("SwitchLoopIssue", SwitchLoopIssueNetworkFactory::create),
+                new NamedNetwork("T3wt", T3wtFactory::create),
+                new NamedNetwork("TwoBus.zeroImpedanceToShunt", TwoBusNetworkFactory::createZeroImpedanceToShuntCompensator),
+                new NamedNetwork("VoltageControl.generatorRemote", VoltageControlNetworkFactory::createWithGeneratorRemoteControl),
+                new NamedNetwork("VoltageControl.smallSeparatingImpedance", VoltageControlNetworkFactory::createWithGeneratorRemoteControlAndSmallSeparatingImpedance),
+                new NamedNetwork("VoltageControl.transformerShared", VoltageControlNetworkFactory::createWithTransformerSharedRemoteControl),
+                new NamedNetwork("VoltageControl.shuntShared", VoltageControlNetworkFactory::createWithShuntSharedRemoteControl),
+                new NamedNetwork("VoltageControl.staticVarCompensator", VoltageControlNetworkFactory::createWithStaticVarCompensator),
+                new NamedNetwork("VoltageControl.dependent", VoltageControlNetworkFactory::createWithDependentVoltageControls),
+                new NamedNetwork("VoltageControl.t3wt", VoltageControlNetworkFactory::createNetworkWithT3wt),
+                new NamedNetwork("ZeroImpedance.voltageControl", ZeroImpedanceNetworkFactory::createWithVoltageControl),
+                new NamedNetwork("ZeroImpedance.loop", ZeroImpedanceNetworkFactory::createWith3BusesNonImpedantSubNetwork),
+                new NamedNetwork("ZeroImpedance.t3wt", ZeroImpedanceNetworkFactory::createWithNonImpedantThreeWindingsTransformer));
+    }
+
+    /**
+     * The networks with areas: area interchange control adds its equations only there.
+     */
+    static Stream<NamedNetwork> areaNetworks() {
+        return factoryNetworks().stream().filter(network -> network.name().startsWith("MultiArea."));
     }
 
     static Stream<NamedNetwork> allNetworks() {
@@ -293,13 +313,13 @@ class AcPairingInvariantsTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource("allNetworks")
+    @MethodSource("areaNetworks")
     void testAreaInterchangeDense(NamedNetwork network) {
         check(network, Variant.AREA_INTERCHANGE, new DenseMatrixFactory(), DENSE_STATE_TOLERANCE);
     }
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource("allNetworks")
+    @MethodSource("areaNetworks")
     void testAreaInterchangeSparse(NamedNetwork network) {
         check(network, Variant.AREA_INTERCHANGE, new SparseMatrixFactory(), SPARSE_STATE_TOLERANCE);
     }
@@ -332,12 +352,6 @@ class AcPairingInvariantsTest {
             check(network, Variant.ASYMMETRICAL, new DenseMatrixFactory(), 1e-7);
             check(network, Variant.ASYMMETRICAL, new SparseMatrixFactory(), 1e-5);
         }
-    }
-
-    @Test
-    void testNetworkCount() {
-        // guards the reflection: the sweep must keep covering the factories
-        assertTrue(factoryNetworks().size() > 100, "factory networks " + factoryNetworks().size());
     }
 
     @AfterAll

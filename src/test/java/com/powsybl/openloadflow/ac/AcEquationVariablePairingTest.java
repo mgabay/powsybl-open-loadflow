@@ -11,6 +11,7 @@ import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
 import com.powsybl.iidm.network.*;
 import com.powsybl.loadflow.LoadFlowParameters;
 import com.powsybl.math.matrix.DenseMatrixFactory;
+import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.math.matrix.SparseMatrixFactory;
 import com.powsybl.openloadflow.OpenLoadFlowParameters;
 import com.powsybl.openloadflow.ac.equations.AcEquationType;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 import static com.powsybl.openloadflow.ac.equations.AcEquationType.*;
@@ -442,6 +445,259 @@ class AcEquationVariablePairingTest {
         parameters.setDistributedSlack(true);
         Pairing pairing = runLoadFlow(network);
         assertFullyPaired(pairing);
+    }
+
+    /**
+     * Check the pairs of the zero impedance branches of the final structure: each edge equation with a bus
+     * variable of one of its ends, each dummy flow with a balance equation of one of its ends, in the same half.
+     */
+    private static void assertZeroImpedancePairs(Pairing pairing, LfNetwork network) {
+        int edgeCount = 0;
+        for (LfBranch branch : network.getBranches()) {
+            if (branch.getBus1() == null || branch.getBus2() == null) {
+                continue;
+            }
+            List<String> ends = List.of(branch.getBus1().getId(), branch.getBus2().getId());
+            String phiEquation = pairing.pairs().get(name(branch.getId(), ZERO_PHI));
+            if (phiEquation != null) {
+                edgeCount++;
+                assertTrue(ends.contains(phiEquation.split("/")[0]) && phiEquation.endsWith("/" + BUS_PHI), phiEquation);
+            }
+            String vEquation = pairing.pairs().get(name(branch.getId(), ZERO_V));
+            if (vEquation != null) {
+                edgeCount++;
+                assertTrue(ends.contains(vEquation.split("/")[0]) && vEquation.endsWith("/" + BUS_V), vEquation);
+            }
+            pairing.pairs().forEach((equation, variable) -> {
+                if (!equation.startsWith(branch.getId() + "/")
+                        && (variable.equals(name(branch.getId(), DUMMY_P)) || variable.equals(name(branch.getId(), DUMMY_Q)))) {
+                    assertTrue(ends.contains(equation.split("/")[0]), equation + " -> " + variable);
+                    boolean active = variable.endsWith("/" + DUMMY_P);
+                    assertTrue(active ? equation.endsWith("/" + BUS_TARGET_P) || equation.endsWith("/" + BUS_DISTR_SLACK_P)
+                                      : equation.endsWith("/" + BUS_TARGET_Q) || equation.endsWith("/" + DISTR_Q),
+                            equation + " -> " + variable);
+                }
+            });
+        }
+        assertTrue(edgeCount > 0, "no zero impedance edge");
+    }
+
+    @Test
+    void testRemoteVoltageControlInZeroImpedanceNetwork() {
+        // b1, b2, b3 linked by zero impedance lines: one merged voltage control (g2, g3 local, g4 remote on b1)
+        Network network = VoltageControlNetworkFactory.createWithSimpleRemoteControl();
+        Run run = run(network, true, false);
+        assertFullyPaired(run.pairing());
+        assertZeroImpedancePairs(run.pairing(), run.network());
+        Pairing pairing = runLoadFlow(network);
+        assertFullyPaired(pairing);
+    }
+
+    @Test
+    void testZeroImpedanceLoopAndSwitchOpening() {
+        // b2, b3, b5 linked by three zero impedance lines: a loop, the spanning tree has two edges
+        Network network = ZeroImpedanceNetworkFactory.createWith3BusesNonImpedantSubNetwork();
+        Run run = run(network, true, false);
+        assertFullyPaired(run.pairing());
+        assertZeroImpedancePairs(run.pairing(), run.network());
+        // the zero impedance line out of the spanning tree keeps its dummy flows constant
+        long dummyTargetCount = run.pairing().pairs().keySet().stream().filter(e -> e.endsWith("/" + DUMMY_TARGET_P)).count();
+        assertEquals(1, dummyTargetCount, () -> "pairing " + run.pairing());
+        assertFullyPaired(runLoadFlow(network));
+
+        // slack bus inside the zero impedance network: its angle is the angle root
+        String b2 = bus(network.getLine("l12").getTerminal2());
+        parametersExt.setSlackBusSelectionMode(SlackBusSelectionMode.NAME).setSlackBusesIds(List.of(b2));
+        Run slackRun = run(network, true, false);
+        assertPair(slackRun.pairing(), b2, BUS_TARGET_PHI, b2, BUS_PHI);
+        assertFullyPaired(slackRun.pairing());
+        assertZeroImpedancePairs(slackRun.pairing(), slackRun.network());
+        assertFullyPaired(runLoadFlow(network));
+
+        // open a zero impedance line: new spanning tree, every pair recomputed
+        network.getLine("l23").getTerminal1().disconnect();
+        Run openedRun = run(network, true, false);
+        assertFullyPaired(openedRun.pairing());
+        assertZeroImpedancePairs(openedRun.pairing(), openedRun.network());
+        assertFullyPaired(runLoadFlow(network));
+    }
+
+    @Test
+    void testZeroImpedanceNetworkControlledFromOutside() {
+        // g0 at b0 controls b1, in the zero impedance network b1 = b2 = b3; b0 is connected to b1 by l01
+        Network network = ZeroImpedanceNetworkFactory.createWithVoltageControl();
+        String b0 = bus(network.getGenerator("g0"));
+        String b1 = bus(network.getLine("l01").getTerminal2());
+        Run run = run(network, true, false);
+        assertPair(run.pairing(), b1, BUS_TARGET_V, b1, BUS_V);
+        // the tree bus connected to the controller is the reactive root: its balance takes the generator voltage
+        assertPair(run.pairing(), b1, BUS_TARGET_Q, b0, BUS_V);
+        assertFullyPaired(run.pairing());
+        assertZeroImpedancePairs(run.pairing(), run.network());
+        assertFullyPaired(runLoadFlow(network));
+
+        parameters.setTransformerVoltageControlOn(true);
+        Run transformerRun = run(network, true, false);
+        assertFullyPaired(transformerRun.pairing());
+        assertZeroImpedancePairs(transformerRun.pairing(), transformerRun.network());
+        assertFullyPaired(runLoadFlow(network));
+    }
+
+    /**
+     * Shared remote voltage control of b4 by g1, g2 and g3, with b1 (bus of g1) and b4 each extended by a zero
+     * impedance line to an extra bus (b1x, b4x) carrying a load: two zero impedance trees, one holding the first
+     * controller and the other the controlled bus.
+     *
+     * @param transformerOnExtraBuses connect tr1 (g1 to b4) to the extra buses instead of b1 and b4
+     * @param localGeneratorAtControlledTree add a generator at b4x joining the control
+     */
+    private static Network createTwoTreesNetwork(boolean transformerOnExtraBuses, boolean localGeneratorAtControlledTree) {
+        Network network = VoltageControlNetworkFactory.createWithGeneratorRemoteControl();
+        for (String b : List.of("b1", "b4")) {
+            VoltageLevel vl = network.getVoltageLevel("vl" + b.substring(1));
+            vl.getBusBreakerView().newBus().setId(b + "x").add();
+            vl.newLoad().setId("ld" + b + "x").setBus(b + "x").setConnectableBus(b + "x").setP0(5).setQ0(2).add();
+            network.newLine().setId("z" + b).setBus1(b).setConnectableBus1(b).setBus2(b + "x").setConnectableBus2(b + "x")
+                    .setR(0).setX(0).setVoltageLevel1(vl.getId()).setVoltageLevel2(vl.getId()).add();
+        }
+        if (transformerOnExtraBuses) {
+            TwoWindingsTransformer tr1 = network.getTwoWindingsTransformer("tr1");
+            tr1.getTerminal1().getBusBreakerView().setConnectableBus(tr1.getTerminal1().getBusBreakerView().getBus().getId() + "x");
+            tr1.getTerminal2().getBusBreakerView().setConnectableBus(tr1.getTerminal2().getBusBreakerView().getBus().getId() + "x");
+        }
+        if (localGeneratorAtControlledTree) {
+            network.getVoltageLevel("vl4").newGenerator().setId("g4").setBus("b4x").setConnectableBus("b4x")
+                    .setMinP(0).setMaxP(200).setTargetP(50).setTargetV(network.getGenerator("g1").getTargetV())
+                    .setVoltageRegulatorOn(true).add();
+        }
+        return network;
+    }
+
+    @Test
+    void testRemoteVoltageControlBetweenTwoZeroImpedanceTrees() {
+        for (boolean transformerOnExtraBuses : new boolean[] {false, true}) {
+            for (boolean localGenerator : new boolean[] {false, true}) {
+                Network network = createTwoTreesNetwork(transformerOnExtraBuses, localGenerator);
+                Run run = run(network, true, false);
+                assertFullyPaired(run.pairing());
+                assertZeroImpedancePairs(run.pairing(), run.network());
+                assertFullyPaired(runLoadFlow(network));
+            }
+        }
+    }
+
+    @Test
+    void testReferenceBusDifferentFromSlackBusInZeroImpedanceTree() {
+        Network network = createTwoTreesNetwork(false, false);
+        com.powsybl.iidm.network.extensions.ReferencePriority.set(network.getGenerator("g1"), 1);
+        parametersExt.setReferenceBusSelectionMode(ReferenceBusSelectionMode.GENERATOR_REFERENCE_PRIORITY);
+        // reference bus b1 and slack bus b1x in the same tree: the reference angle and the missing balance are
+        // two roots of the same node, everything is paired
+        String b1 = bus(network.getGenerator("g1"));
+        String b1x = network.getLoad("ldb1x").getTerminal().getBusView().getBus().getId();
+        parametersExt.setSlackBusSelectionMode(SlackBusSelectionMode.NAME).setSlackBusesIds(List.of(b1x));
+        Run run = run(network, true, false);
+        assertPair(run.pairing(), b1, BUS_TARGET_PHI, b1, BUS_PHI);
+        assertFullyPaired(run.pairing());
+        assertZeroImpedancePairs(run.pairing(), run.network());
+        runLoadFlow(network);
+
+        // slack bus outside the tree: as without zero impedance branches, one active power balance and one angle are
+        // not causally linked and are left to the solver
+        String b2 = bus(network.getGenerator("g2"));
+        parametersExt.setSlackBusesIds(List.of(b2));
+        Pairing pairing = run(network, true, false).pairing();
+        assertEquals(1, pairing.unpairedEquations().size(), () -> "pairing " + pairing);
+        assertTrue(pairing.unpairedEquations().get(0).endsWith("/" + BUS_TARGET_P), () -> "pairing " + pairing);
+        assertEquals(1, pairing.unpairedVariables().size(), () -> "pairing " + pairing);
+        assertTrue(pairing.unpairedVariables().get(0).endsWith("/" + BUS_PHI) || pairing.unpairedVariables().get(0).endsWith("/" + DUMMY_P),
+                () -> "pairing " + pairing);
+        runLoadFlow(network);
+    }
+
+    @Test
+    void testZeroImpedanceTreeRootConnectedOutside() {
+        // b1 (slack, generator) - l12 - b2 = b3 (zero impedance line z23), with a line l23 parallel to z23: the only
+        // impedant branch of b3 is inside its own tree, so its balance derivative with respect to its own variable
+        // cancels once the tree is contracted. b3 has the lowest number of the tree (its voltage level comes first)
+        Network network = Network.create("rootTest", "test");
+        for (String id : List.of("b3", "b1", "b2")) {
+            VoltageLevel vl = network.newVoltageLevel().setId("vl" + id.substring(1)).setNominalV(225).setTopologyKind(TopologyKind.BUS_BREAKER).add();
+            vl.getBusBreakerView().newBus().setId(id).add();
+        }
+        network.getVoltageLevel("vl1").newGenerator().setId("g1").setBus("b1").setConnectableBus("b1")
+                .setMinP(0).setMaxP(500).setTargetP(100).setTargetV(225).setVoltageRegulatorOn(true).add();
+        network.getVoltageLevel("vl2").newLoad().setId("ld2").setBus("b2").setConnectableBus("b2").setP0(60).setQ0(10).add();
+        network.getVoltageLevel("vl3").newLoad().setId("ld3").setBus("b3").setConnectableBus("b3").setP0(40).setQ0(5).add();
+        network.newLine().setId("l12").setBus1("b1").setConnectableBus1("b1").setBus2("b2").setConnectableBus2("b2")
+                .setR(1).setX(10).add();
+        network.newLine().setId("z23").setBus1("b2").setConnectableBus1("b2").setBus2("b3").setConnectableBus2("b3")
+                .setR(0).setX(0).add();
+        network.newLine().setId("l23").setBus1("b2").setConnectableBus1("b2").setBus2("b3").setConnectableBus2("b3")
+                .setR(1).setX(10).add();
+        parametersExt.setSlackBusSelectionMode(SlackBusSelectionMode.NAME).setSlackBusesIds(List.of("vl1_0"));
+        Run run = run(network, true, false);
+        assertTrue(run.network().getBusById("vl3_0").getNum() < run.network().getBusById("vl2_0").getNum());
+        // the tree is closed on b2, connected to the rest of the network by l12, in both halves
+        assertPair(run.pairing(), "vl2_0", BUS_TARGET_P, "vl2_0", BUS_PHI);
+        assertPair(run.pairing(), "vl2_0", BUS_TARGET_Q, "vl2_0", BUS_V);
+        assertFullyPaired(run.pairing());
+        assertZeroImpedancePairs(run.pairing(), run.network());
+        assertFullyPaired(runLoadFlow(network));
+    }
+
+    /**
+     * Run a load flow, trip a branch (terms deactivated, same structure) and run again, returning the voltage
+     * magnitudes after the outage.
+     */
+    private Map<String, Double> runWithOutage(Network network, String branchId, MatrixFactory matrixFactory, boolean modelPairing,
+                                              Consumer<Pairing> pairingCheck) {
+        AcLoadFlowParameters acParameters = OpenLoadFlowParameters.createAcParameters(network, parameters, parametersExt,
+                matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>());
+        LfNetwork lfNetwork = Networks.load(network, acParameters.getNetworkParameters()).get(0);
+        try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
+            if (!modelPairing) {
+                context.getEquationSystem().setVariablePairing(null);
+            }
+            assertEquals(AcSolverStatus.CONVERGED, new AcloadFlowEngine(context).run().getSolverStatus());
+            Pairing before = modelPairing ? JacobianSolverLayoutTestUtil.getPairing(context.getJacobianMatrix(), context.getEquationSystem()) : null;
+            lfNetwork.getBranchById(branchId).setDisabled(true);
+            assertEquals(AcSolverStatus.CONVERGED, new AcloadFlowEngine(context).run().getSolverStatus());
+            if (modelPairing) {
+                pairingCheck.accept(before);
+            }
+            Map<String, Double> voltages = new TreeMap<>();
+            for (LfBus bus : lfNetwork.getBuses()) {
+                voltages.put(bus.getId(), bus.getV());
+            }
+            return voltages;
+        }
+    }
+
+    @Test
+    void testOutageRemovingCrossPairEntry() {
+        // shared remote control of b4, and g1 connected to b2 by a line: after the outage of tr1, g1 stays connected
+        // but no longer acts directly on b4, and the derivative of the cross pair Q(b4) -> V(b1) becomes zero without
+        // any structure change: KLU must repair the pivot
+        Network network = VoltageControlNetworkFactory.createWithGeneratorRemoteControl();
+        network.newLine()
+                .setId("l12")
+                .setBus1("b1")
+                .setConnectableBus1("b1")
+                .setBus2("b2")
+                .setConnectableBus2("b2")
+                .setR(0.01)
+                .setX(0.1)
+                .add();
+        String b1 = bus(network.getGenerator("g1"));
+        String b4 = bus(network.getLoad("l4"));
+        Map<String, Double> pairedKlu = runWithOutage(network, "tr1", new SparseMatrixFactory(), true,
+                pairing -> assertPair(pairing, b4, BUS_TARGET_Q, b1, BUS_V));
+        Map<String, Double> reference = runWithOutage(network, "tr1", new DenseMatrixFactory(), false, pairing -> { });
+        for (var e : reference.entrySet()) {
+            // both converged within the Newton-Raphson stopping criterion, from different (equally valid) LU solves
+            assertEquals(e.getValue(), pairedKlu.get(e.getKey()), 1e-6, e.getKey());
+        }
     }
 
     @Test

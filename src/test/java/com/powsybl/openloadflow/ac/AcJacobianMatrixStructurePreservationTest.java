@@ -172,6 +172,29 @@ class AcJacobianMatrixStructurePreservationTest {
     }
 
     /**
+     * The constructor without the preservation flag, kept for API compatibility, does not preserve the structure: the
+     * loss of bus 12 gives a new matrix, of the reduced size, and a new full decomposition.
+     */
+    @Test
+    void testConstructorWithoutPreservation() {
+        LfNetwork network = Networks.load(IeeeCdfNetworkFactory.create14(), new FirstSlackBusSelector()).getFirst();
+        EquationSystem<AcVariableType, AcEquationType> equationSystem = new AcEquationSystemCreator(network).create();
+        AcStateVectorUtil.initStateVector(network, equationSystem, new UniformValueVoltageInitializer());
+        CountingMatrixFactory matrixFactory = new CountingMatrixFactory(new DenseMatrixFactory());
+
+        try (AcJacobianMatrix j = new AcJacobianMatrix(equationSystem, matrixFactory, network)) {
+            j.solve(new double[equationSystem.getIndex().getColumnCount()]);
+            int columnCount = equationSystem.getIndex().getColumnCount();
+            assertEquals(columnCount, j.getMatrix().getColumnCount());
+
+            setBus12Lost(network, true);
+            j.solve(new double[equationSystem.getIndex().getColumnCount()]);
+            matrixFactory.assertCounts(2, 0, 0);
+            assertEquals(columnCount - 2, j.getMatrix().getColumnCount());
+        }
+    }
+
+    /**
      * IEEE 118 with reactive limits: PV/PQ switching adds equations (not mapped, new matrix as without preservation)
      * and gives back the first structure (the reference one, identical): exactly the same load flow as without
      * preservation.

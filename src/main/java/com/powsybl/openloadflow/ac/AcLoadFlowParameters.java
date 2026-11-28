@@ -226,6 +226,9 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
         return preserveJacobianStructure;
     }
 
+    /**
+     * Sets whether the Newton-Raphson Jacobian matrix preserves its structure, see {@link #isPreserveJacobianStructure()}.
+     */
     public AcLoadFlowParameters setPreserveJacobianStructure(boolean preserveJacobianStructure) {
         this.preserveJacobianStructure = preserveJacobianStructure;
         return this;

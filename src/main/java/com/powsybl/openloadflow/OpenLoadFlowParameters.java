@@ -1707,6 +1707,10 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         return this;
     }
 
+    /**
+     * Whether the Newton-Raphson Jacobian matrix keeps the structure of a reference state, see
+     * {@link #setPreserveJacobianStructure(boolean)}.
+     */
     public boolean isPreserveJacobianStructure() {
         return preserveJacobianStructure;
     }

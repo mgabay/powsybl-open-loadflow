@@ -639,13 +639,24 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      * run): the structure built at the next update, which is the current one unless the equation system changes
      * again before, becomes the reference one.
      * <p>
-     * When the structure is preserved and the current structure is mapped onto the reference one, the reference one
-     * is kept: it contains the current one.
+     * When the structure is preserved and the current structure is mapped onto the reference one, the matrix of the
+     * current structure itself is built at once and becomes the reference one (the mapped reference matrix and LU
+     * decomposition being released), at the cost of one full LU decomposition at the next solve: the structures
+     * restored later are then solved without mapping, and the structures mapped onto the reference one only depend
+     * on the state chosen, not on the structures that preceded it.
      */
     public void useCurrentStructureAsReference() {
         if (status == Status.STRUCTURE_INVALID) {
             // also when nothing has been built yet, the first structure built being the reference one anyway
             nextStructureIsReference = true;
+        } else if (mapping != null) {
+            // the structure has not changed since it was mapped: the state vector has its size, so that the
+            // derivatives can be evaluated now, and the matrix built has the current values
+            clearLu(); // the LU decomposition of the mapped reference matrix
+            mapping = null;
+            initDer();
+            structure.keys = computeStructureKeys(structure.rowCount, structure.columnCount);
+            status = Status.VALID;
         } else if (!currentIsReference && structure != null) {
             releaseReference();
             currentIsReference = true;

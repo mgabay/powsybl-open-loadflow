@@ -813,9 +813,10 @@ class JacobianMatrixStructurePreservationTest {
     }
 
     /**
-     * The reference structure, chosen explicitly, is kept when the current structure is mapped onto it; chosen while
-     * the structure is invalid, the structure built at the next update becomes the reference one, even if it could be
-     * mapped onto the previous reference.
+     * The reference structure chosen explicitly is the current one, also when the current structure is mapped onto the
+     * previous reference: its matrix is built at once, with the current values, and fully decomposed at the next solve.
+     * Chosen while the structure is invalid, the structure built at the next update becomes the reference one, even if
+     * it could be mapped onto the previous reference.
      */
     @ParameterizedTest
     @ValueSource(strings = {"dense", "sparse"})
@@ -825,29 +826,54 @@ class JacobianMatrixStructurePreservationTest {
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
         List<String> lostBranches = List.of("L7-8-1");
         List<LfBus> lostBuses = List.of(network.getBusById("VL8_0"));
+        List<String> otherLostBranches = List.of("L6-12-1", "L12-13-1");
+        List<LfBus> otherLostBuses = List.of(network.getBusById("VL12_0"));
 
         try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
             setDisabled(network, lostBranches, lostBuses, true);
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
-            j.useCurrentStructureAsReference(); // mapped: the reference structure is kept
-            setDisabled(network, lostBranches, lostBuses, false);
-            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
-            matrixFactory.assertCounts(1, 2, 0);
+            assertThrows(IllegalStateException.class, j::getMatrix); // mapped onto the base structure
+            matrixFactory.assertCounts(1, 1, 0);
 
-            // chosen while invalid: the bus loss structure becomes the reference, the base one is released
-            setDisabled(network, lostBranches, lostBuses, true);
+            // chosen while mapped, after a state change: the bus loss structure becomes the reference at once, with the
+            // current values, the base one being released
+            double[] x = equationSystem.getStateVector().get().clone();
+            x[0] += 0.01;
+            equationSystem.getStateVector().set(x);
             j.useCurrentStructureAsReference();
-            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
-            matrixFactory.assertCounts(2, 2, 0);
+            assertEquals(2, matrixFactory.getMatrices().size());
             assertEquals(1, matrixFactory.getCloses());
             assertSame(matrixFactory.getMatrices().get(1), j.getMatrix());
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            matrixFactory.assertCounts(2, 1, 0);
 
             // the base structure is not a subset of the bus loss one
             setDisabled(network, lostBranches, lostBuses, false);
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
             assertEquals(LayoutMismatch.EQUATION_ADDED, j.getLayoutMismatch());
+            matrixFactory.assertCounts(3, 1, 0);
+
+            // the bus loss structure again: identical to the reference one
+            setDisabled(network, lostBranches, lostBuses, true);
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            assertSame(matrixFactory.getMatrices().get(1), j.getMatrix());
             matrixFactory.assertCounts(3, 2, 0);
+
+            // chosen while invalid: the loss of buses 8 and 12, a subset of the reference structure, becomes the
+            // reference instead of being mapped onto it, the bus loss one being released
+            setDisabled(network, otherLostBranches, otherLostBuses, true);
+            j.useCurrentStructureAsReference();
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            matrixFactory.assertCounts(4, 2, 0);
+            assertEquals(3, matrixFactory.getCloses());
+            assertSame(matrixFactory.getMatrices().get(3), j.getMatrix());
+
+            // and the loss of bus 8 alone is not a subset of it
+            setDisabled(network, otherLostBranches, otherLostBuses, false);
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            assertEquals(LayoutMismatch.EQUATION_ADDED, j.getLayoutMismatch());
+            matrixFactory.assertCounts(5, 2, 0);
         }
         assertEquals(matrixFactory.getDecompositions(), matrixFactory.getCloses());
     }

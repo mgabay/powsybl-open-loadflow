@@ -164,11 +164,11 @@ class OpenSecurityAnalysisJacobianStructurePreservationTest {
                 // the actions refer to branches of the IEEE 14 buses network
                 .setActions(operatorStrategies.isEmpty() ? List.of() : createActions())
                 .setMonitors(List.of(new StateMonitor(ContingencyContext.all(), branchIds, voltageLevelIds, Collections.emptySet())));
-        return JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () ->
-                new OpenSecurityAnalysisProvider(matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>())
-                        .run(network, network.getVariantManager().getWorkingVariantId(), n -> contingencies, runParameters)
-                        .join()
-                        .getResult());
+        JacobianStructurePreservationTestUtil.setPreserveJacobianStructure(loadFlowParameters, preserveJacobianStructure);
+        return new OpenSecurityAnalysisProvider(matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>())
+                .run(network, network.getVariantManager().getWorkingVariantId(), n -> contingencies, runParameters)
+                .join()
+                .getResult();
     }
 
     /**

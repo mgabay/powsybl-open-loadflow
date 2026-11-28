@@ -316,6 +316,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
 
     public static final String NETWORK_CACHE_SCOPE_PARAM_NAME = "networkCacheScope";
 
+    public static final String PRESERVE_JACOBIAN_STRUCTURE_PARAM_NAME = "preserveJacobianStructure";
+
     public static <E extends Enum<E>> List<Object> getEnumPossibleValues(Class<E> enumClass) {
         return EnumSet.allOf(enumClass).stream().map(Enum::name).collect(Collectors.toList());
     }
@@ -641,7 +643,10 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 NETWORK_VARIANT_POOL_SIZE_DEFAULT_VALUE, ParameterScope.TECHNICAL, FAST_RESTART_CATEGORY_KEY),
         new Parameter(NETWORK_CACHE_SCOPE_PARAM_NAME, ParameterType.STRING,
                 "Network cache scope, to get several independent cache entries for a same network and variant (null means a single entry per network and variant)",
-                NETWORK_CACHE_SCOPE_DEFAULT_VALUE, null, ParameterScope.TECHNICAL, FAST_RESTART_CATEGORY_KEY)
+                NETWORK_CACHE_SCOPE_DEFAULT_VALUE, null, ParameterScope.TECHNICAL, FAST_RESTART_CATEGORY_KEY),
+        new Parameter(PRESERVE_JACOBIAN_STRUCTURE_PARAM_NAME, ParameterType.BOOLEAN,
+                "Preserve the Newton-Raphson Jacobian matrix structure when equations and variables are removed (e.g. lost buses), to avoid new symbolic LU analyses",
+                AcLoadFlowParameters.PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE, ParameterScope.TECHNICAL, NEWTON_RAPHSON_CATEGORY_KEY)
     );
 
     public enum VoltageInitModeOverride {
@@ -845,6 +850,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
     private int networkVariantPoolSize = NETWORK_VARIANT_POOL_SIZE_DEFAULT_VALUE;
 
     private String networkCacheScope = NETWORK_CACHE_SCOPE_DEFAULT_VALUE;
+
+    private boolean preserveJacobianStructure = AcLoadFlowParameters.PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE;
 
     public static double checkParameterValue(double parameterValue, boolean condition, String parameterName) {
         if (!condition) {
@@ -1700,6 +1707,21 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         return this;
     }
 
+    public boolean isPreserveJacobianStructure() {
+        return preserveJacobianStructure;
+    }
+
+    /**
+     * Whether the Newton-Raphson Jacobian matrix keeps the structure of a reference state (the converged base case in
+     * security and sensitivity analyses) when equations and variables are removed from it, for instance by contingencies
+     * losing buses: its LU decomposition is then re-factorized numerically, without a new symbolic analysis. Results are
+     * unchanged up to rounding errors. Ignored by the other AC solvers and by DC computations.
+     */
+    public OpenLoadFlowParameters setPreserveJacobianStructure(boolean preserveJacobianStructure) {
+        this.preserveJacobianStructure = preserveJacobianStructure;
+        return this;
+    }
+
     public static OpenLoadFlowParameters load() {
         return load(PlatformConfig.defaultConfig());
     }
@@ -1844,6 +1866,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         config.getOptionalBooleanProperty(ALLOW_NON_LINEAR_SHUNT_ZERO_SECTION_PARAM_NAME).ifPresent(this::setAllowNonLinearShuntZeroSection);
         config.getOptionalIntProperty(NETWORK_VARIANT_POOL_SIZE_PARAM_NAME).ifPresent(this::setNetworkVariantPoolSize);
         config.getOptionalStringProperty(NETWORK_CACHE_SCOPE_PARAM_NAME).ifPresent(this::setNetworkCacheScope);
+        config.getOptionalBooleanProperty(PRESERVE_JACOBIAN_STRUCTURE_PARAM_NAME).ifPresent(this::setPreserveJacobianStructure);
     }
 
     public OpenLoadFlowParameters update(Map<String, String> properties) {
@@ -2026,11 +2049,13 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         if (properties.containsKey(NETWORK_CACHE_SCOPE_PARAM_NAME)) {
             setNetworkCacheScope(properties.get(NETWORK_CACHE_SCOPE_PARAM_NAME));
         }
+        Optional.ofNullable(properties.get(PRESERVE_JACOBIAN_STRUCTURE_PARAM_NAME))
+                .ifPresent(prop -> this.setPreserveJacobianStructure(Boolean.parseBoolean(prop)));
         return this;
     }
 
     public Map<String, Object> toMap() {
-        Map<String, Object> map = LinkedHashMap.newLinkedHashMap(82);
+        Map<String, Object> map = LinkedHashMap.newLinkedHashMap(85);
         map.put(SLACK_BUS_SELECTION_MODE_PARAM_NAME, slackBusSelectionMode);
         map.put(SLACK_BUSES_IDS_PARAM_NAME, slackBusesIds);
         map.put(SLACK_DISTRIBUTION_FAILURE_BEHAVIOR_PARAM_NAME, slackDistributionFailureBehavior);
@@ -2115,6 +2140,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         map.put(ALLOW_NON_LINEAR_SHUNT_ZERO_SECTION_PARAM_NAME, allowNonLinearShuntZeroSection);
         map.put(NETWORK_VARIANT_POOL_SIZE_PARAM_NAME, networkVariantPoolSize);
         map.put(NETWORK_CACHE_SCOPE_PARAM_NAME, networkCacheScope);
+        map.put(PRESERVE_JACOBIAN_STRUCTURE_PARAM_NAME, preserveJacobianStructure);
         return map;
     }
 
@@ -2344,7 +2370,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 .setVoltageRemoteControlRobustMode(parametersExt.isVoltageRemoteControlRobustMode())
                 .setMinRealisticVoltage(parametersExt.minRealisticVoltage)
                 .setMaxRealisticVoltage(parametersExt.maxRealisticVoltage)
-                .setMinNominalVoltageRealisticVoltageCheck(parametersExt.getMinNominalVoltageRealisticVoltageCheck());
+                .setMinNominalVoltageRealisticVoltageCheck(parametersExt.getMinNominalVoltageRealisticVoltageCheck())
+                .setPreserveJacobianStructure(parametersExt.isPreserveJacobianStructure());
     }
 
     public static DcLoadFlowParameters createDcParameters(Network network, LoadFlowParameters parameters, OpenLoadFlowParameters parametersExt,
@@ -2554,7 +2581,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 extension1.isAcDcNetwork() == extension2.isAcDcNetwork() &&
                 extension1.isAllowNonLinearShuntZeroSection() == extension2.isAllowNonLinearShuntZeroSection() &&
                 extension1.getNetworkVariantPoolSize() == extension2.getNetworkVariantPoolSize() &&
-                Objects.equals(extension1.getNetworkCacheScope(), extension2.getNetworkCacheScope());
+                Objects.equals(extension1.getNetworkCacheScope(), extension2.getNetworkCacheScope()) &&
+                extension1.isPreserveJacobianStructure() == extension2.isPreserveJacobianStructure();
     }
 
     public static OpenLoadFlowParameters clone(OpenLoadFlowParameters extension) {
@@ -2642,7 +2670,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 .setAcDcNetwork(extension.isAcDcNetwork())
                 .setAllowNonLinearShuntZeroSection(extension.isAllowNonLinearShuntZeroSection())
                 .setNetworkVariantPoolSize(extension.getNetworkVariantPoolSize())
-                .setNetworkCacheScope(extension.getNetworkCacheScope());
+                .setNetworkCacheScope(extension.getNetworkCacheScope())
+                .setPreserveJacobianStructure(extension.isPreserveJacobianStructure());
     }
 
     public static LoadFlowParameters clone(LoadFlowParameters parameters) {

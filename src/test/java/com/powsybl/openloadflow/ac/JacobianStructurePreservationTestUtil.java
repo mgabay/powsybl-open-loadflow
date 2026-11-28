@@ -7,12 +7,12 @@
  */
 package com.powsybl.openloadflow.ac;
 
-import java.util.function.Supplier;
+import com.powsybl.loadflow.LoadFlowParameters;
+import com.powsybl.openloadflow.OpenLoadFlowParameters;
 
 /**
- * Runs code (a load flow, a security or a sensitivity analysis through its provider) with or without preservation of
- * the Jacobian matrix structure, an internal AC load flow parameter that is not exposed in the load flow parameters.
- * The default value is static: tests using it must not run concurrently with other tests.
+ * Sets the preservation of the Jacobian matrix structure in the load flow parameters of a load flow, a security or a
+ * sensitivity analysis, keeping the other Open Load Flow parameters.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -21,13 +21,12 @@ public final class JacobianStructurePreservationTestUtil {
     private JacobianStructurePreservationTestUtil() {
     }
 
-    public static <T> T run(boolean preserveJacobianStructure, Supplier<T> supplier) {
-        boolean previous = AcLoadFlowParameters.preserveJacobianStructureDefaultValue;
-        AcLoadFlowParameters.preserveJacobianStructureDefaultValue = preserveJacobianStructure;
-        try {
-            return supplier.get();
-        } finally {
-            AcLoadFlowParameters.preserveJacobianStructureDefaultValue = previous;
+    public static void setPreserveJacobianStructure(LoadFlowParameters parameters, boolean preserveJacobianStructure) {
+        // OpenLoadFlowParameters.create would replace an existing extension, with its other parameters
+        OpenLoadFlowParameters parametersExt = parameters.getExtension(OpenLoadFlowParameters.class);
+        if (parametersExt == null) {
+            parametersExt = OpenLoadFlowParameters.create(parameters);
         }
+        parametersExt.setPreserveJacobianStructure(preserveJacobianStructure);
     }
 }

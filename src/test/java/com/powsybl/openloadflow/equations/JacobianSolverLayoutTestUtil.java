@@ -51,6 +51,20 @@ public final class JacobianSolverLayoutTestUtil {
     }
 
     /**
+     * Get the names of the variables at each position of the solver matrix of a Jacobian matrix with a solver layout.
+     */
+    public static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> List<String> getSolverVariableOrder(JacobianMatrix<V, E> j,
+                                                                                                                   EquationSystem<V, E> equationSystem) {
+        int[] rowPositions = j.getSolverLayout().getRowPositions();
+        List<String> rowNames = equationSystem.getRowNames();
+        String[] variables = new String[rowNames.size()];
+        for (int row = 0; row < variables.length; row++) {
+            variables[rowPositions[row]] = rowNames.get(row);
+        }
+        return List.of(variables);
+    }
+
+    /**
      * Get the pairing of the current structure of a Jacobian matrix, and check that every paired diagonal entry of
      * the solver matrix is a nonzero value (a structurally present entry with a nonzero derivative at the current
      * state).

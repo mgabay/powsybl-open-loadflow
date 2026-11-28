@@ -48,6 +48,10 @@ not the slack bus (e.g. reference bus selected by generator priority), where the
 slack bus are paired with the angle of the next bus of the path. The DC equation system is permuted only if the
 [`jacobianNaturalPairing`](parameters.md#jacobiannaturalpairing) parameter is `ENABLED`.
 
+In an asymmetrical load flow, the real and imaginary parts of the zero and negative sequence current balances of each bus are paired with
+the voltage angle and magnitude of the same sequence and bus. The asymmetrical equation system follows the
+[`jacobianNaturalPairing`](parameters.md#jacobiannaturalpairing) parameter as the balanced AC equation system.
+
 We now have defined how the main core of the load flow works with the inner loops (by default Newton-Raphson iterations) to solve the equation system.
 To simulate all the regulations, the load flow will tweak the equations through outer loops.
 ## Outer loops: Tweaking the equation system

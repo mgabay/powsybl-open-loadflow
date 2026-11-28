@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -441,9 +442,9 @@ class JacobianMatrixStructurePreservationTest {
     }
 
     /**
-     * Right-hand side matrices with more columns than a block of physical right-hand sides (2^20 values): solved by
-     * several blocks, the last one padded with zero columns. Right-hand sides are checked against the size of the
-     * current structure.
+     * Right-hand side matrices from one column to more columns than a block of physical right-hand sides (2^15 values):
+     * solved by one or several blocks, the last one padded with zero columns. Right-hand sides are checked against the
+     * size of the current structure.
      */
     @ParameterizedTest
     @ValueSource(strings = {"dense", "sparse"})
@@ -456,9 +457,12 @@ class JacobianMatrixStructurePreservationTest {
             int size = equationSystem.getIndex().getColumnCount();
             j.solve(createRhs(size));
             setDisabled(network, List.of("L7-8-1"), List.of(network.getBusById("VL8_0")), true);
-            // 3 blocks of (2 * columnsPerBlock + 2) / 3 columns, the last one with 2 padding columns
-            int columnsPerBlock = (1 << 20) / size;
-            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get(), 2 * columnsPerBlock + 2);
+            // one block, one full block, 2 blocks with a padding column if needed, 3 blocks of
+            // (2 * columnsPerBlock + 2) / 3 columns, the last one with 2 padding columns
+            int columnsPerBlock = (1 << 15) / size;
+            for (int columnCount : new int[] {1, columnsPerBlock, columnsPerBlock + 1, 2 * columnsPerBlock + 2}) {
+                assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get(), columnCount);
+            }
             matrixFactory.assertCounts(1, 1, 0);
 
             // no right-hand side, right-hand sides of the reference structure size
@@ -467,6 +471,57 @@ class JacobianMatrixStructurePreservationTest {
             assertEquals(0, empty.getColumnCount());
             assertThrows(IllegalArgumentException.class, () -> j.solve(new double[size]));
             assertThrows(IllegalArgumentException.class, () -> j.solveTransposed(new DenseMatrix(size, 1)));
+        }
+    }
+
+    /**
+     * Non-finite values left in the work memory by a previous solve (here from right-hand sides that are not finite) do
+     * not reach the next solutions: the physical right-hand side slots of the dead columns or rows are set to 0 at each
+     * solve, as a stored zero of the factors multiplied by a non-finite value is not 0.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"dense", "sparse"})
+    void testNonFiniteValuesOfPreviousSolves(String factoryName) {
+        LfNetwork network = Networks.load(IeeeCdfNetworkFactory.create14(), new FirstSlackBusSelector()).getFirst();
+        EquationSystem<AcVariableType, AcEquationType> equationSystem = createEquationSystem(network, false);
+
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, factory(factoryName).get(), true, true)) {
+            j.solve(createRhs(equationSystem.getIndex().getColumnCount()));
+            setDisabled(network, List.of("L7-8-1"), List.of(network.getBusById("VL8_0")), true);
+            assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            int size = equationSystem.getIndex().getColumnCount();
+            for (boolean transposed : new boolean[] {false, true}) {
+                double[] b = new double[size];
+                Arrays.fill(b, Double.NaN);
+                DenseMatrix bMatrix = new DenseMatrix(size, 2);
+                for (int i = 0; i < size; i++) {
+                    bMatrix.set(i, 0, Double.NaN);
+                    bMatrix.set(i, 1, Double.POSITIVE_INFINITY);
+                }
+                if (transposed) {
+                    j.solveTransposed(b);
+                    j.solveTransposed(bMatrix);
+                } else {
+                    j.solve(b);
+                    j.solve(bMatrix);
+                }
+                // matrix solves first, as vector solves overwrite the whole work memory
+                try (JacobianMatrix<AcVariableType, AcEquationType> fresh = new OracleJacobianMatrix<>(equationSystem, factory(factoryName).get())) {
+                    for (boolean nextTransposed : new boolean[] {false, true}) {
+                        DenseMatrix expected = createRhsMatrix(size, 2);
+                        DenseMatrix actual = createRhsMatrix(size, 2);
+                        if (nextTransposed) {
+                            fresh.solveTransposed(expected);
+                            j.solveTransposed(actual);
+                        } else {
+                            fresh.solve(expected);
+                            j.solve(actual);
+                        }
+                        assertClose(expected, actual, "matrix solve after non-finite values, transposed=" + nextTransposed);
+                    }
+                }
+                assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
+            }
         }
     }
 

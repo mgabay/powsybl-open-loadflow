@@ -1287,6 +1287,8 @@ public class AcEquationSystemCreator {
     }
 
     protected void create(EquationSystem<AcVariableType, AcEquationType> equationSystem) {
+        equationSystem.setVariablePairing(new AcEquationVariablePairing(network));
+
         createBusesEquations(equationSystem);
         createMultipleSlackBusesEquations(equationSystem);
         createBranchesEquations(equationSystem);

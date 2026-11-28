@@ -1,0 +1,86 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow.equations;
+
+import com.powsybl.math.matrix.DenseMatrix;
+
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+
+/**
+ * Access to the pairs of the solver layout of a {@link JacobianMatrix} for tests outside this package.
+ *
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+public final class JacobianSolverLayoutTestUtil {
+
+    /**
+     * Pairs and unpaired equations of the current structure, with equation and variable names as given by
+     * {@link EquationSystem#getColumnNames()} and {@link EquationSystem#getRowNames()} ("elementId/TYPE").
+     *
+     * @param pairs paired variable name by equation name, sorted by equation name
+     * @param unpairedEquations names of the unpaired equations, in column order
+     * @param unpairedVariables names of the unpaired variables, in row order
+     */
+    public record Pairing(Map<String, String> pairs, List<String> unpairedEquations, List<String> unpairedVariables) {
+    }
+
+    private JacobianSolverLayoutTestUtil() {
+    }
+
+    /**
+     * Get the pairing of the current structure of a Jacobian matrix, and check that every paired diagonal entry of
+     * the solver matrix is a nonzero value (a structurally present entry with a nonzero derivative at the current
+     * state).
+     */
+    public static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> Pairing getPairing(JacobianMatrix<V, E> j,
+                                                                                                  EquationSystem<V, E> equationSystem) {
+        JacobianSolverLayout layout = j.getSolverLayout();
+        List<String> columnNames = equationSystem.getColumnNames();
+        List<String> rowNames = equationSystem.getRowNames();
+        int n = columnNames.size();
+        int[] columnPositions;
+        int[] rowPositions;
+        int pairCount;
+        DenseMatrix solverMatrix;
+        if (layout == null) {
+            // identity layout: every column paired with the row of the same number (or nothing paired at all, which
+            // the tests using this method do not expect)
+            columnPositions = new int[n];
+            rowPositions = new int[n];
+            for (int i = 0; i < n; i++) {
+                columnPositions[i] = i;
+                rowPositions[i] = i;
+            }
+            pairCount = n;
+            solverMatrix = j.getMatrix().toDense();
+        } else {
+            columnPositions = layout.getColumnPositions();
+            rowPositions = layout.getRowPositions();
+            pairCount = layout.getPairCount();
+            solverMatrix = layout.getSolverMatrix().toDense();
+        }
+        String[] columnNameAtPosition = new String[n];
+        String[] rowNameAtPosition = new String[n];
+        for (int i = 0; i < n; i++) {
+            columnNameAtPosition[columnPositions[i]] = columnNames.get(i);
+            rowNameAtPosition[rowPositions[i]] = rowNames.get(i);
+        }
+        Map<String, String> pairs = new TreeMap<>();
+        for (int position = 0; position < pairCount; position++) {
+            assertNotEquals(0, solverMatrix.get(position, position), "zero pivot proposed for " + columnNameAtPosition[position]);
+            pairs.put(columnNameAtPosition[position], rowNameAtPosition[position]);
+        }
+        List<String> unpairedEquations = List.of(columnNameAtPosition).subList(pairCount, n);
+        List<String> unpairedVariables = List.of(rowNameAtPosition).subList(pairCount, n);
+        return new Pairing(pairs, unpairedEquations, unpairedVariables);
+    }
+}

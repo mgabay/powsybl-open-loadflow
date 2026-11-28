@@ -32,6 +32,13 @@ At the end, the number of unknows and equations leads to a complete nonlinear eq
 ### Equation system solving
 In case of DC equation system, the system is linear and the equation can be instantly solved. On the opposite, the AC equation system is nonlinear, and by default it is solved by the Newton Raphson method that computes
 iteratively derivative of the equation function to get close to the solution. In this case, state variables should be initialized to compute iteratively the solution.
+
+Each Newton-Raphson iteration solves a linear system with the Jacobian matrix, through its sparse LU decomposition. Before the decomposition,
+the Jacobian is permuted so that each equation lies on the diagonal with the variable it naturally determines: the active power balance of a bus
+with its phase angle, its reactive power balance with its voltage magnitude, a voltage target with the voltage magnitude of the controlled bus, the
+reactive power balance of a remotely controlled bus with the voltage magnitude of its controller bus, and so on. The linear solver then starts from
+physically meaningful pivots, which makes the solves more accurate. The permutation does not change the equation system nor its solution.
+
 We now have defined how the main core of the load flow works with the inner loops (by default Newton-Raphson iterations) to solve the equation system.
 To simulate all the regulations, the load flow will tweak the equations through outer loops.
 ## Outer loops: Tweaking the equation system

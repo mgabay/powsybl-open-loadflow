@@ -309,6 +309,25 @@ class PairingAnalysesTest {
     }
 
     /**
+     * DC counterpart of {@link #testAcSecurityAnalysisWithBreakerContingencies}: each breaker opening changes the zero
+     * impedance spanning trees of the DC system (angle equality deactivated, dummy flow target activated).
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("factories")
+    void testDcSecurityAnalysisWithBreakerContingencies(MatrixFactory matrixFactory) {
+        Supplier<Network> supplier = FourSubstationsNodeBreakerFactory::create;
+        List<Contingency> contingencies = supplier.get().getSwitchStream()
+                .filter(sw -> sw.getKind() == SwitchKind.BREAKER && !sw.isOpen())
+                .map(sw -> Contingency.builder(sw.getId()).addSwitch(sw.getId()).build())
+                .toList();
+        SecurityAnalysisResult[] reference = new SecurityAnalysisResult[1];
+        PairingTestHook.with(Mode.STRUCTURAL_ONLY, () -> reference[0] = runSecurityAnalysis(supplier.get(), matrixFactory, true, false, 1, contingencies));
+        SecurityAnalysisResult[] paired = new SecurityAnalysisResult[1];
+        PairingTestHook.with(Mode.NONE, () -> paired[0] = runSecurityAnalysis(supplier.get(), matrixFactory, true, false, 1, contingencies));
+        assertSameSecurityAnalysis(reference[0], paired[0], "FourSubstationsNodeBreaker DC");
+    }
+
+    /**
      * Every structure change of the security analysis (each contingency losing a bus or not, PV/PQ switches) gets a
      * model pairing of all the equations on networks without remote control nor zero impedance branch (I4).
      */
@@ -480,6 +499,20 @@ class PairingAnalysesTest {
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("networksAndFactories")
     void testDcSensitivityAnalysis(NamedNetwork network, MatrixFactory matrixFactory) {
+        checkSensitivityAnalysis(network, matrixFactory, true);
+    }
+
+    static Stream<Arguments> zeroImpedanceNetworksAndFactories() {
+        return controlNetworksAndFactories().filter(arguments -> ((NamedNetwork) arguments.get()[0]).name().startsWith("zeroImpedance"));
+    }
+
+    /**
+     * DC sensitivity analysis on zero impedance networks: the DC system has a solver layout, through which the
+     * DenseMatrix right-hand sides of the sensitivity analysis are permuted.
+     */
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("zeroImpedanceNetworksAndFactories")
+    void testDcSensitivityAnalysisWithZeroImpedanceBranches(NamedNetwork network, MatrixFactory matrixFactory) {
         checkSensitivityAnalysis(network, matrixFactory, true);
     }
 

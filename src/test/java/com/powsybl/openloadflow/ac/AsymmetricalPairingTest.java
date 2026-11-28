@@ -22,6 +22,7 @@ import com.powsybl.openloadflow.ac.equations.AcEquationType;
 import com.powsybl.openloadflow.ac.equations.AcStateVectorUtil;
 import com.powsybl.openloadflow.ac.equations.AcVariableType;
 import com.powsybl.openloadflow.ac.solver.AcSolverStatus;
+import com.powsybl.openloadflow.equations.EquationSystem;
 import com.powsybl.openloadflow.equations.JacobianLayoutInvariants;
 import com.powsybl.openloadflow.equations.JacobianSolverLayoutTestUtil;
 import com.powsybl.openloadflow.equations.JacobianSolverLayoutTestUtil.Pairing;
@@ -38,6 +39,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.DoubleStream;
 import java.util.stream.Stream;
@@ -146,13 +148,15 @@ class AsymmetricalPairingTest {
 
     private static AcLoadFlowParameters createParameters(Network network, MatrixFactory matrixFactory) {
         // pairing enabled for every matrix factory (AUTO would leave the dense LU unpaired)
-        return createParameters(network, matrixFactory, JacobianNaturalPairingMode.ENABLED);
+        return createParameters(network, matrixFactory, JacobianNaturalPairingMode.ENABLED, false);
     }
 
-    private static AcLoadFlowParameters createParameters(Network network, MatrixFactory matrixFactory, JacobianNaturalPairingMode mode) {
+    private static AcLoadFlowParameters createParameters(Network network, MatrixFactory matrixFactory, JacobianNaturalPairingMode mode,
+                                                         boolean valueBased) {
         LoadFlowParameters parameters = new LoadFlowParameters().setUseReactiveLimits(false).setDistributedSlack(false);
         OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters)
                 .setJacobianNaturalPairing(mode)
+                .setAsymmetricalValueBasedSequencePairing(valueBased)
                 .setSlackBusSelectionMode(SlackBusSelectionMode.FIRST)
                 .setAsymmetrical(true);
         return OpenLoadFlowParameters.createAcParameters(network, parameters, parametersExt, matrixFactory,
@@ -160,10 +164,32 @@ class AsymmetricalPairingTest {
     }
 
     /**
+     * The {@code asymmetricalValueBasedSequencePairing} load flow parameter, off by default, reaches the creation
+     * parameters of the AC equation system.
+     */
+    @Test
+    void testValueBasedParameter() {
+        OpenLoadFlowParameters parametersExt = new OpenLoadFlowParameters();
+        assertFalse(parametersExt.isAsymmetricalValueBasedSequencePairing());
+        assertFalse((boolean) parametersExt.toMap().get(OpenLoadFlowParameters.ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME));
+        LoadFlowParameters parameters = new LoadFlowParameters();
+        assertFalse(OpenLoadFlowParameters.createAcParameters(parameters, parametersExt, new SparseMatrixFactory(),
+                new EvenShiloachGraphDecrementalConnectivityFactory<>(), false, false).getEquationSystemCreationParameters().isValueBasedSequencePairing());
+        parametersExt.update(Map.of(OpenLoadFlowParameters.ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME, "true"));
+        assertTrue(parametersExt.isAsymmetricalValueBasedSequencePairing());
+        assertTrue(OpenLoadFlowParameters.createAcParameters(parameters, parametersExt, new SparseMatrixFactory(),
+                new EvenShiloachGraphDecrementalConnectivityFactory<>(), false, false).getEquationSystemCreationParameters().isValueBasedSequencePairing());
+    }
+
+    /**
      * Pairing and solver order at the initial state, or after the load flow if {@code runLoadFlow}.
      */
     private static Run run(Network network, MatrixFactory matrixFactory, boolean runLoadFlow) {
-        AcLoadFlowParameters acParameters = createParameters(network, matrixFactory);
+        return run(network, matrixFactory, runLoadFlow, false);
+    }
+
+    private static Run run(Network network, MatrixFactory matrixFactory, boolean runLoadFlow, boolean valueBased) {
+        AcLoadFlowParameters acParameters = createParameters(network, matrixFactory, JacobianNaturalPairingMode.ENABLED, valueBased);
         LfNetwork lfNetwork = Networks.load(network, acParameters.getNetworkParameters()).get(0);
         try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
             AcSolverStatus status = null;
@@ -220,6 +246,8 @@ class AsymmetricalPairingTest {
     @MethodSource("fourNodeNetworks")
     void testStructure(NamedNetwork network) {
         assertStructure(run(network.supplier().get(), new DenseMatrixFactory(), false));
+        // at the initial state, the value-based orientation is the fixed one
+        assertStructure(run(network.supplier().get(), new DenseMatrixFactory(), false, true));
         Run run = run(network.supplier().get(), new SparseMatrixFactory(), true);
         assertEquals(AcSolverStatus.CONVERGED, run.status());
         assertStructure(run);
@@ -371,7 +399,7 @@ class AsymmetricalPairingTest {
      * Final state of a load flow with a given pairing mode, and whether its Jacobian has a solver layout.
      */
     private static double[] runWithMode(Network network, MatrixFactory matrixFactory, JacobianNaturalPairingMode mode, boolean[] hasLayout) {
-        AcLoadFlowParameters acParameters = createParameters(network, matrixFactory, mode);
+        AcLoadFlowParameters acParameters = createParameters(network, matrixFactory, mode, false);
         LfNetwork lfNetwork = Networks.load(network, acParameters.getNetworkParameters()).get(0);
         try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
             assertEquals(AcSolverStatus.CONVERGED, new AcloadFlowEngine(context).run().getSolverStatus());
@@ -398,5 +426,93 @@ class AsymmetricalPairingTest {
         assertArrayEquals(paired, disabled, STATE_TOLERANCE);
         runWithMode(unbalanced('a', true, true), new DenseMatrixFactory(), JacobianNaturalPairingMode.AUTO, hasLayout);
         assertFalse(hasLayout[0]);
+    }
+
+    private record StructureChangeRun(Pairing pairingAfterChange, int flippedPairs, double[] state, int iterations) {
+    }
+
+    /**
+     * Newton-Raphson iterations with KLU, with a structure change at a given iteration (a sequence current balance
+     * deactivated and reactivated: the pairing is computed again at the current state), checking the residual of each
+     * solve on the model matrix and, for the value-based orientation, that each sequence pair after the change is on
+     * the diagonal of its 2x2 block with the larger product of entries (read from the model matrix).
+     */
+    private static StructureChangeRun runWithStructureChange(Network network, boolean valueBased, int changeIteration) {
+        AcLoadFlowParameters acParameters = createParameters(network, new SparseMatrixFactory(), JacobianNaturalPairingMode.ENABLED, valueBased);
+        LfNetwork lfNetwork = Networks.load(network, acParameters.getNetworkParameters()).get(0);
+        try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
+            var equationSystem = context.getEquationSystem();
+            var j = context.getJacobianMatrix();
+            AcStateVectorUtil.initStateVector(lfNetwork, equationSystem, acParameters.getVoltageInitializer());
+            Pairing pairingAfterChange = null;
+            int flippedPairs = 0;
+            for (int iteration = 0; iteration < 30; iteration++) {
+                double[] mismatch = context.getEquationVector().getArray().clone();
+                Vectors.minus(mismatch, context.getTargetVector().getArray());
+                if (normInf(mismatch) < 1e-12) {
+                    assertNotNull(pairingAfterChange, "structure change done");
+                    return new StructureChangeRun(pairingAfterChange, flippedPairs, equationSystem.getStateVector().get().clone(), iteration);
+                }
+                if (iteration == changeIteration) {
+                    var equation = equationSystem.getEquation(lfNetwork.getBus(0).getNum(), BUS_TARGET_IX_ZERO).orElseThrow();
+                    equation.setActive(false);
+                    equation.setActive(true);
+                    pairingAfterChange = JacobianSolverLayoutTestUtil.getPairing(j, equationSystem);
+                    flippedPairs = checkSequenceOrientation(pairingAfterChange, j.getMatrix().toDense(), equationSystem, lfNetwork, valueBased);
+                }
+                double[] dx = mismatch.clone();
+                j.solveTransposed(dx);
+                double residual = residual(j.getMatrix().toDense(), dx, mismatch);
+                assertTrue(residual <= RESIDUAL_TOLERANCE, "solve " + iteration + " residual " + residual);
+                equationSystem.getStateVector().minus(dx);
+            }
+        }
+        return fail("no convergence");
+    }
+
+    /**
+     * @return the number of sequence pairs oriented (Ix, V), (Iy, phi)
+     */
+    private static int checkSequenceOrientation(Pairing pairing, DenseMatrix a, EquationSystem<AcVariableType, AcEquationType> equationSystem,
+                                                LfNetwork network, boolean valueBased) {
+        AcEquationType[][] equations = {{BUS_TARGET_IX_ZERO, BUS_TARGET_IY_ZERO}, {BUS_TARGET_IX_NEGATIVE, BUS_TARGET_IY_NEGATIVE}};
+        AcVariableType[][] variables = {{BUS_V_ZERO, BUS_PHI_ZERO}, {BUS_V_NEGATIVE, BUS_PHI_NEGATIVE}};
+        int flipped = 0;
+        for (LfBus bus : network.getBuses()) {
+            for (int s = 0; s < 2; s++) {
+                int ix = equationSystem.getEquation(bus.getNum(), equations[s][0]).orElseThrow().getColumn();
+                int iy = equationSystem.getEquation(bus.getNum(), equations[s][1]).orElseThrow().getColumn();
+                int v = equationSystem.getVariable(bus.getNum(), variables[s][0]).getRow();
+                int phi = equationSystem.getVariable(bus.getNum(), variables[s][1]).getRow();
+                boolean ixWithMagnitude = name(bus, variables[s][0]).equals(pairing.pairs().get(name(bus, equations[s][0])));
+                if (ixWithMagnitude) {
+                    flipped++;
+                    assertPair(pairing, bus, equations[s][1], variables[s][1]);
+                } else {
+                    assertPair(pairing, bus, equations[s][0], variables[s][1]);
+                    assertPair(pairing, bus, equations[s][1], variables[s][0]);
+                }
+                boolean expected = valueBased && Math.abs(a.get(v, ix) * a.get(phi, iy)) > Math.abs(a.get(phi, ix) * a.get(v, iy));
+                assertEquals(expected, ixWithMagnitude, bus.getId() + " " + equations[s][0]);
+            }
+        }
+        return flipped;
+    }
+
+    /**
+     * Orientation of the sequence pairs after a structure change at a state where the sequence angles have rotated
+     * (active power unbalance with X/R = 10, whose sequence voltage angles turn by about 90 degrees during the Newton
+     * iterations): the value-based orientation follows the rotation, the fixed one does not, and both give the same
+     * solution in the same number of iterations.
+     */
+    @Test
+    void testValueBasedOrientationAfterRotation() {
+        // at iteration 8, 7 of the 8 sequence blocks have rotated past 45 degrees
+        StructureChangeRun fixed = runWithStructureChange(unbalanced('a', true, true), false, 8);
+        StructureChangeRun valueBased = runWithStructureChange(unbalanced('a', true, true), true, 8);
+        assertEquals(0, fixed.flippedPairs());
+        assertTrue(valueBased.flippedPairs() > 0);
+        assertEquals(fixed.iterations(), valueBased.iterations());
+        assertArrayEquals(fixed.state(), valueBased.state(), STATE_TOLERANCE);
     }
 }

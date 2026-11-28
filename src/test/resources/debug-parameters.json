@@ -104,7 +104,8 @@
         "allowNonLinearShuntZeroSection" : true,
         "networkVariantPoolSize" : 20,
         "networkCacheScope" : null,
-        "jacobianNaturalPairing" : "AUTO"
+        "jacobianNaturalPairing" : "AUTO",
+        "asymmetricalValueBasedSequencePairing" : false
       }
     }
   },

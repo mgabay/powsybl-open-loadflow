@@ -719,6 +719,18 @@ The fast decoupled solver never permutes its own matrices.
 
 The default value is `AUTO`.
 
+(param-lf-asymmetrical-value-based-sequence-pairing)=
+#### asymmetricalValueBasedSequencePairing
+How the natural pairing (see [`jacobianNaturalPairing`](#jacobiannaturalpairing)) orients the pairs of the zero and negative sequence current
+balances of a bus with the sequence voltage of the same bus, in an [asymmetrical](#asymmetrical) load flow. If `false`, the real part of the
+current balance is paired with the voltage angle and the imaginary part with the voltage magnitude, which follows the dominant derivatives at the
+initial state (sequence angles 0). If `true`, the orientation is chosen from the Jacobian values each time the pairing is computed: the diagonal
+of the 2x2 block with the larger product of derivatives. The dominant derivatives turn with the sequence voltage angles, so this helps when the
+pairing is computed again at a state where these angles have rotated, i.e. after a change of the equation system structure during the solve;
+an asymmetrical load flow without such a change computes the pairing once, at the initial state, where both orientations are the same. The
+pairing only gives the linear solver its starting pivots: the solution is the same either way.
+The default value is `false`.
+
 ### TransformerVoltageControl
 (param-lf-generator-voltage-control-min-nominal-voltage)=
 #### generatorVoltageControlMinNominalVoltage

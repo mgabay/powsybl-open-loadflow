@@ -67,6 +67,18 @@ public interface EquationVariablePairing<V extends Enum<V> & Quantity, E extends
         boolean hasDerivative(int column, int row);
 
         /**
+         * Get the current value of a Jacobian entry: the derivative of the equation of the column with respect to the
+         * variable of the row, at the state of the pairing computation. For a model pairing whose choice within a
+         * group of equations and variables depends on the state (e.g. which derivatives of a 2x2 block dominate).
+         * It scans the entries of the column: meant for a few lookups, not for every entry of the Jacobian.
+         *
+         * @return the value, 0 if the Jacobian has no entry at (row, column), or if the column or the row is invalid
+         * (e.g. -1 for a missing equation or variable)
+         * @throws IllegalStateException if the values are not available
+         */
+        double getValue(int column, int row);
+
+        /**
          * Propose a pair. It is accepted only if the column and the row are valid and not paired yet, and the
          * Jacobian has a structural entry at (row, column). Proposals are processed in call order, so the first
          * accepted proposal wins.

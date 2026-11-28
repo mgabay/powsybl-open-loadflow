@@ -66,6 +66,8 @@ final class JacobianPairing<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private final int[] rowToColumn;
 
+    private final JacobianEntries entries;
+
     private int pairCount = 0;
 
     // columns whose pair was set or moved by an augmenting path (S3), null if none
@@ -88,12 +90,22 @@ final class JacobianPairing<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      */
     JacobianPairing(List<E> columnTypes, int[] columnElementNums, List<V> rowTypes, int[] rowElementNums,
                     int[] columnStart, int[] rowIndices) {
+        this(columnTypes, columnElementNums, rowTypes, rowElementNums, columnStart, rowIndices, null);
+    }
+
+    /**
+     * @param entries the Jacobian entries, giving the values of {@link #getValue}, or null if values are not available
+     * @see #JacobianPairing(List, int[], List, int[], int[], int[])
+     */
+    JacobianPairing(List<E> columnTypes, int[] columnElementNums, List<V> rowTypes, int[] rowElementNums,
+                    int[] columnStart, int[] rowIndices, JacobianEntries entries) {
         this.columnTypes = Objects.requireNonNull(columnTypes);
         this.columnElementNums = Objects.requireNonNull(columnElementNums);
         this.rowTypes = Objects.requireNonNull(rowTypes);
         this.rowElementNums = Objects.requireNonNull(rowElementNums);
         this.columnStart = Objects.requireNonNull(columnStart);
         this.rowIndices = Objects.requireNonNull(rowIndices);
+        this.entries = entries;
         if (columnElementNums.length != columnTypes.size() || columnStart.length != columnTypes.size() + 1
                 || rowElementNums.length != rowTypes.size()) {
             throw new IllegalArgumentException("Inconsistent Jacobian structure sizes");
@@ -363,6 +375,25 @@ final class JacobianPairing<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             return false;
         }
         return Arrays.binarySearch(rowIndices, columnStart[column], columnStart[column + 1], row) >= 0;
+    }
+
+    @Override
+    public double getValue(int column, int row) {
+        if (entries == null) {
+            throw new IllegalStateException("Jacobian values are not available");
+        }
+        if (column < 0 || column >= getColumnCount() || row < 0 || row >= getRowCount()) {
+            return 0;
+        }
+        int[] entryColumnStart = entries.getColumnStart();
+        double value = 0;
+        // duplicated entries (equation arrays) add up, as in the matrix
+        for (int entry = entryColumnStart[column]; entry < entryColumnStart[column + 1]; entry++) {
+            if (entries.getRow(entry) == row) {
+                value += entries.getValue(entry);
+            }
+        }
+        return value;
     }
 
     @Override

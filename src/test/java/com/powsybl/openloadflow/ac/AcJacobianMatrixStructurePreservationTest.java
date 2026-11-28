@@ -47,7 +47,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Preservation of the Jacobian matrix structure in AC load flow: an internal parameter, used by the Newton-Raphson solver
+ * Preservation of the Jacobian matrix structure in AC load flow: a technical parameter, used by the Newton-Raphson solver
  * only, with the voltage angle and magnitude of a lost bus paired with its active and reactive power balances.
  * Security and sensitivity analyses are tested in their own packages.
  *
@@ -63,6 +63,21 @@ class AcJacobianMatrixStructurePreservationTest {
         assertTrue(parameters.isPreserveJacobianStructure());
         assertTrue(new AcLoadFlowParameters(parameters).isPreserveJacobianStructure());
         assertTrue(parameters.toString().contains("preserveJacobianStructure=true"));
+    }
+
+    /**
+     * The load flow parameter, off by default, is passed to the AC load flow parameters of load flows and analyses.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testOpenLoadFlowParameter(boolean preserveJacobianStructure) {
+        assertFalse(new OpenLoadFlowParameters().isPreserveJacobianStructure());
+        LoadFlowParameters parameters = new LoadFlowParameters();
+        OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters);
+        assertSame(parametersExt, parametersExt.setPreserveJacobianStructure(preserveJacobianStructure));
+        AcLoadFlowParameters acParameters = OpenLoadFlowParameters.createAcParameters(IeeeCdfNetworkFactory.create14(), parameters, parametersExt,
+                new DenseMatrixFactory(), new EvenShiloachGraphDecrementalConnectivityFactory<>());
+        assertEquals(preserveJacobianStructure, acParameters.isPreserveJacobianStructure());
     }
 
     private static void setBus12Lost(LfNetwork network, boolean lost) {
@@ -96,11 +111,12 @@ class AcJacobianMatrixStructurePreservationTest {
         Network network = IeeeCdfNetworkFactory.create14();
         LfNetwork lfNetwork = Networks.load(network, new FirstSlackBusSelector()).getFirst();
         LoadFlowParameters parameters = new LoadFlowParameters();
-        OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters).setAcSolverType(solverName);
+        OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters)
+                .setAcSolverType(solverName)
+                .setPreserveJacobianStructure(preserveJacobianStructure);
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(new SparseMatrixFactory());
         AcLoadFlowParameters acParameters = OpenLoadFlowParameters.createAcParameters(network, parameters, parametersExt, matrixFactory,
                 new EvenShiloachGraphDecrementalConnectivityFactory<>());
-        acParameters.setPreserveJacobianStructure(preserveJacobianStructure);
         boolean preserved = preserveJacobianStructure && NewtonRaphsonFactory.NAME.equals(solverName);
 
         try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
@@ -170,8 +186,8 @@ class AcJacobianMatrixStructurePreservationTest {
             Network network = IeeeCdfNetworkFactory.create118();
             CountingMatrixFactory matrixFactory = new CountingMatrixFactory("dense".equals(factoryName) ? new DenseMatrixFactory() : new SparseMatrixFactory());
             LoadFlowParameters parameters = new LoadFlowParameters().setUseReactiveLimits(true);
-            results.add(JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () ->
-                    new LoadFlow.Runner(new OpenLoadFlowProvider(matrixFactory)).run(network, parameters)));
+            OpenLoadFlowParameters.create(parameters).setPreserveJacobianStructure(preserveJacobianStructure);
+            results.add(new LoadFlow.Runner(new OpenLoadFlowProvider(matrixFactory)).run(network, parameters));
             networks.add(network);
             matrixFactories.add(matrixFactory);
         }

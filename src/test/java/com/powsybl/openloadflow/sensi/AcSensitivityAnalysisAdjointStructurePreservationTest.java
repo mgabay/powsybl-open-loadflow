@@ -198,10 +198,8 @@ class AcSensitivityAnalysisAdjointStructurePreservationTest {
         LoadFlow.Runner runner = new LoadFlow.Runner(new OpenLoadFlowProvider(matrixFactory));
         List<double[]> flows = new ArrayList<>();
         Map<String, Map<AcSensitivityAnalysis.VariableRef, Double>> gradients = new LinkedHashMap<>();
-        JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () -> {
-            runLoadFlowsAndAdjoint(network, runner, parameters, sensitivityParameters, matrixFactory, flows, gradients);
-            return null;
-        });
+        JacobianStructurePreservationTestUtil.setPreserveJacobianStructure(parameters, preserveJacobianStructure);
+        runLoadFlowsAndAdjoint(network, runner, parameters, sensitivityParameters, matrixFactory, flows, gradients);
         NetworkCache.AC_LF_INSTANCE.clear();
         assertEquals(matrixFactory.getDecompositions(), matrixFactory.getCloses());
         return new CachedRun(flows, gradients, matrixFactory.getDecompositions(), matrixFactory.getUpdatesWithoutPivotReuse(),
@@ -314,23 +312,21 @@ class AcSensitivityAnalysisAdjointStructurePreservationTest {
             variables.add(AcSensitivityAnalysis.AdjointVariable.of(SensitivityVariableType.BUS_TARGET_VOLTAGE, id));
         }
         Map<String, Map<AcSensitivityAnalysis.VariableRef, Double>> gradients = new LinkedHashMap<>();
-        JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () -> {
-            assertTrue(new LoadFlow.Runner(new OpenLoadFlowProvider(matrixFactory)).run(network, parameters).isFullyConverged());
-            AcLoadFlowContext context = NetworkCache.AC_LF_INSTANCE.findEntry(network).orElseThrow().getValues().getFirst().getContext();
-            // the contingency is applied to the cached network, as the analyses do, and the Newton-Raphson solved from the base case
-            PropagatedContingency propagatedContingency = PropagatedContingency.createList(network, List.of(contingency), new LfTopoConfig(),
-                    new PropagatedContingencyCreationParameters()).getFirst();
-            LfContingency lfContingency = propagatedContingency.toLfContingency(context.getNetwork()).orElseThrow();
-            lfContingency.apply(parameters.getBalanceType());
-            AcLoadFlowResult result = new AcloadFlowEngine(context).run();
-            assertEquals(AcSolverStatus.CONVERGED, result.getSolverStatus());
-            OpenSensitivityAnalysisProvider provider = new OpenSensitivityAnalysisProvider(matrixFactory);
-            for (String branchId : IEEE14_BRANCH_IDS) {
-                gradients.put(branchId, provider.runAdjoint(network, network.getVariantManager().getWorkingVariantId(), unitCotangent(branchId),
-                        variables, List.of(), sensitivityParameters));
-            }
-            return null;
-        });
+        JacobianStructurePreservationTestUtil.setPreserveJacobianStructure(parameters, preserveJacobianStructure);
+        assertTrue(new LoadFlow.Runner(new OpenLoadFlowProvider(matrixFactory)).run(network, parameters).isFullyConverged());
+        AcLoadFlowContext context = NetworkCache.AC_LF_INSTANCE.findEntry(network).orElseThrow().getValues().getFirst().getContext();
+        // the contingency is applied to the cached network, as the analyses do, and the Newton-Raphson solved from the base case
+        PropagatedContingency propagatedContingency = PropagatedContingency.createList(network, List.of(contingency), new LfTopoConfig(),
+                new PropagatedContingencyCreationParameters()).getFirst();
+        LfContingency lfContingency = propagatedContingency.toLfContingency(context.getNetwork()).orElseThrow();
+        lfContingency.apply(parameters.getBalanceType());
+        AcLoadFlowResult result = new AcloadFlowEngine(context).run();
+        assertEquals(AcSolverStatus.CONVERGED, result.getSolverStatus());
+        OpenSensitivityAnalysisProvider provider = new OpenSensitivityAnalysisProvider(matrixFactory);
+        for (String branchId : IEEE14_BRANCH_IDS) {
+            gradients.put(branchId, provider.runAdjoint(network, network.getVariantManager().getWorkingVariantId(), unitCotangent(branchId),
+                    variables, List.of(), sensitivityParameters));
+        }
         NetworkCache.AC_LF_INSTANCE.clear();
         return gradients;
     }

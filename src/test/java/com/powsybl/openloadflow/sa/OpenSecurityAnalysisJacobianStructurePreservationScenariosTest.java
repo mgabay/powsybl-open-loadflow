@@ -185,11 +185,11 @@ class OpenSecurityAnalysisJacobianStructurePreservationScenariosTest {
                 .setOperatorStrategies(operatorStrategies)
                 .setActions(scenario.actions())
                 .setMonitors(List.of(new StateMonitor(ContingencyContext.all(), branchIds, voltageLevelIds, Collections.emptySet())));
-        return JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () ->
-                new OpenSecurityAnalysisProvider(matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>())
-                        .run(network, network.getVariantManager().getWorkingVariantId(), n -> contingencies, runParameters)
-                        .join()
-                        .getResult());
+        JacobianStructurePreservationTestUtil.setPreserveJacobianStructure(parameters.getLoadFlowParameters(), preserveJacobianStructure);
+        return new OpenSecurityAnalysisProvider(matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>())
+                .run(network, network.getVariantManager().getWorkingVariantId(), n -> contingencies, runParameters)
+                .join()
+                .getResult();
     }
 
     private record Tolerances(double v, double angle, double power, double current) {

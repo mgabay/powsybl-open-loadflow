@@ -126,9 +126,9 @@ class AcSensitivityAnalysisJacobianStructurePreservationTest {
         SensitivityAnalysisRunParameters runParameters = new SensitivityAnalysisRunParameters()
                 .setParameters(parameters)
                 .setContingencies(contingencies);
-        return JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () ->
-                new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory))
-                        .run(network, factors, runParameters));
+        JacobianStructurePreservationTestUtil.setPreserveJacobianStructure(parameters.getLoadFlowParameters(), preserveJacobianStructure);
+        return new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory))
+                .run(network, factors, runParameters);
     }
 
     private record Key(String contingencyId, int factorIndex) {

@@ -415,6 +415,17 @@ $$\sqrt {mismatch_1^2 + mismatch_2^2 + ... + mismatch_n^2} < \sqrt{n * newtonRap
 
 The default value is `UNIFORM_CRITERIA`.
 
+(param-lf-preserve-jacobian-structure)=
+#### preserveJacobianStructure
+Only applies if [`acSolverType`](#acsolvertype) is `NEWTON_RAPHSON`: it is ignored by the other AC solvers and by DC computations.
+This technical parameter avoids full LU decompositions of the Jacobian matrix (symbolic analysis and numerical factorization) when equations and variables are removed from it, which mainly happens in AC security and sensitivity analyses when a contingency disconnects buses.
+
+The Jacobian matrix then keeps the structure of a reference state: the converged base case in security and sensitivity analyses, otherwise the first structure of the computation. When the equations and variables to solve are a subset of the reference ones, the matrix keeps the layout of the reference structure: each removed equation is paired with a removed variable (preferably of the same bus: active power balance with voltage angle, reactive power balance or voltage target with voltage magnitude) through a unit term, all the other terms of the removed equations and variables being zero. The LU decomposition of the reference structure is then numerically re-factorized, reusing its symbolic analysis. Results are the same up to rounding errors.
+
+The structure is not preserved when an equation or a variable is added compared to the reference state (for instance a PV bus switching to PQ because of its reactive limits), when a derivative is not a term of the reference structure, or when the removed equations and variables cannot be paired: the matrix and its LU decomposition are then built from scratch, as when this parameter is disabled.
+
+The default value is `false`.
+
 (param-lf-state-vector-scaling-mode)=
 #### stateVectorScalingMode
 Only applies if [`acSolverType`](#acsolvertype) is `NEWTON_RAPHSON`.

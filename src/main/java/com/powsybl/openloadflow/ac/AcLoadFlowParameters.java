@@ -46,6 +46,8 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
 
     public static final boolean FIX_VOLTAGE_TARGETS_DEFAULT_VALUE = false;
 
+    public static final boolean PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE = false;
+
     static boolean vectorizedDefaultValue = true; // package-private value for test purpose (TODO : to remove)
 
     private AcSolverFactory solverFactory = new NewtonRaphsonFactory();
@@ -64,9 +66,7 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
 
     private boolean vectorized = vectorizedDefaultValue;
 
-    static boolean preserveJacobianStructureDefaultValue = false; // package-private value for test purpose
-
-    private boolean preserveJacobianStructure = preserveJacobianStructureDefaultValue;
+    private boolean preserveJacobianStructure = PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE;
 
     private boolean voltageInitReport = true;
 

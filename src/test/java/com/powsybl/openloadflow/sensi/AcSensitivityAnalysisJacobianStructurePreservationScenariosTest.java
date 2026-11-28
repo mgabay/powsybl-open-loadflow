@@ -201,9 +201,9 @@ class AcSensitivityAnalysisJacobianStructurePreservationScenariosTest {
                 .setOperatorStrategies(operatorStrategies)
                 .setActions(scenario.actions())
                 .setVariableSets(List.of(createVariableSet()));
-        return JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () ->
-                new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory))
-                        .run(scenario.network(), scenario.factors(), runParameters));
+        JacobianStructurePreservationTestUtil.setPreserveJacobianStructure(parameters.getLoadFlowParameters(), preserveJacobianStructure);
+        return new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory))
+                .run(scenario.network(), scenario.factors(), runParameters);
     }
 
     private record Key(String contingencyId, String operatorStrategyId, int factorIndex) {

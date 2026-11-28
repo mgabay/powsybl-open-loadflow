@@ -63,6 +63,13 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      */
     private JacobianSolverLayout layout;
 
+    /**
+     * Number of Jacobian entries of the last structure, used as the initial capacity of the next one: consecutive
+     * structures (e.g. contingencies of a security analysis) have similar sizes, so the entries are recorded without
+     * growing their buffers.
+     */
+    private int lastEntryCount = 0;
+
     protected enum Status {
         VALID,
         VALUES_INVALID, // same structure but values have to be updated
@@ -158,7 +165,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         // derivatives are first recorded as entries: the equations keep the entry number as their matrix element index,
         // and each entry is then mapped to its element in the model matrix and, if any, in the solver matrix of the
         // layout (see JacobianSolverLayout)
-        JacobianEntries entries = new JacobianEntries(columnCount, estimatedNonZeroValueCount);
+        JacobianEntries entries = new JacobianEntries(columnCount, Math.max(estimatedNonZeroValueCount, lastEntryCount));
 
         SingleEquation<V, E> eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
         EquationArray<V, E> eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
@@ -178,6 +185,8 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
             }
         }
+
+        lastEntryCount = entries.getCount();
 
         layout = JacobianSolverLayout.create(equationSystem, entries, matrixFactory);
         if (layout == null) {

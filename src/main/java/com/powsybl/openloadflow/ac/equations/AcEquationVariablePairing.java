@@ -319,11 +319,14 @@ class AcEquationVariablePairing implements EquationVariablePairing<AcVariableTyp
         private final int[] visitStamp;
         private int stamp = 0;
 
-        private ZeroImpedanceForest(LfNetwork network, Context<AcVariableType, AcEquationType> context, Half half) {
+        /**
+         * @param edgeBranchNums the branches whose edge equation is active
+         */
+        private ZeroImpedanceForest(LfNetwork network, int[] edgeBranchNums) {
             int busCount = network.getBuses().size();
             List<LfBranch> edges = new ArrayList<>();
             edgeStart = new int[busCount + 1];
-            for (int branchNum : context.getEquationElementNums(half.edgeEquationType)) {
+            for (int branchNum : edgeBranchNums) {
                 LfBranch branch = network.getBranch(branchNum);
                 LfBus bus1 = branch.getBus1();
                 LfBus bus2 = branch.getBus2();
@@ -423,7 +426,11 @@ class AcEquationVariablePairing implements EquationVariablePairing<AcVariableTyp
 
     private void pairZeroImpedanceTrees(Context<AcVariableType, AcEquationType> context, RemoteControls remoteControls) {
         for (Half half : Half.values()) {
-            ZeroImpedanceForest forest = new ZeroImpedanceForest(network, context, half);
+            int[] edgeBranchNums = context.getEquationElementNums(half.edgeEquationType);
+            if (edgeBranchNums.length == 0) {
+                continue; // usual case: no zero impedance branch, no forest to allocate
+            }
+            ZeroImpedanceForest forest = new ZeroImpedanceForest(network, edgeBranchNums);
             if (forest.isEmpty()) {
                 continue;
             }

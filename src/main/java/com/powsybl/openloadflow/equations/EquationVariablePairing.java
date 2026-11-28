@@ -90,4 +90,19 @@ public interface EquationVariablePairing<V extends Enum<V> & Quantity, E extends
      * {@link Context#pair}.
      */
     void pair(Context<V, E> context);
+
+    /**
+     * Tell, before any pairing computation, whether the model guarantees that the pairing of the current structure is
+     * the identity: each active equation paired with the variable of the same index (column i with row i). The
+     * Jacobian is then given to the solver as it is, without recording its entries nor computing a pairing or a
+     * layout, so that systems already paired by their numbering (e.g. DC systems without zero impedance branch) cost
+     * nothing more than without pairing. The check must be cheap (linear in the system size at most), and must return
+     * false if in doubt.
+     *
+     * @param index the index of the equation system, up to date with the current structure
+     * @return true if the pairing is known to be the identity, false to compute the pairing and its layout
+     */
+    default boolean isIdentity(EquationSystemIndex<V, E> index) {
+        return false;
+    }
 }

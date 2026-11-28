@@ -11,6 +11,7 @@ import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
 import com.powsybl.math.matrix.DenseMatrix;
 import com.powsybl.math.matrix.DenseMatrixFactory;
 import com.powsybl.math.matrix.LUDecomposition;
+import com.powsybl.math.matrix.Matrix;
 import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.math.matrix.SparseMatrix;
@@ -59,6 +60,10 @@ class JacobianSolverLayoutFuzzTest {
         final List<EquationTerm<AcVariableType, AcEquationType>> offDiagonalTerms = new ArrayList<>();
         final List<EquationTerm<AcVariableType, AcEquationType>> diagonalTerms = new ArrayList<>();
         final Random random;
+        /**
+         * True to let the model pairings randomly declare the identity, see {@link #setRandomPairing}.
+         */
+        boolean randomIdentity = false;
 
         RandomSystem(int m, Random random) {
             this.m = m;
@@ -107,12 +112,33 @@ class JacobianSolverLayoutFuzzTest {
                 q[3] = random.nextBoolean() ? q[1] : random.nextInt(m + 2) - 1;
             }
             boolean none = random.nextInt(5) == 0;
-            equationSystem.setVariablePairing(none ? null : context -> {
+            EquationVariablePairing<AcVariableType, AcEquationType> pairing = context -> {
                 for (int[] q : p) {
                     AcEquationType type = q[0] < 2 ? EQ_TYPES[q[0]] : ALT_EQ_TYPES[q[0] - 2];
                     context.pair(type, q[1], VAR_TYPES[q[2]], q[3]);
                 }
-            });
+            };
+            if (none) {
+                equationSystem.setVariablePairing(null);
+            } else if (randomIdentity) {
+                // a wrong identity answer is harmless for the results (the model matrix is then decomposed as it is),
+                // and makes the Jacobian matrix switch between its direct fill, layout and lazy model matrix states
+                // at structure changes
+                Random identityRandom = new Random(random.nextLong());
+                equationSystem.setVariablePairing(new EquationVariablePairing<>() {
+                    @Override
+                    public void pair(Context<AcVariableType, AcEquationType> context) {
+                        pairing.pair(context);
+                    }
+
+                    @Override
+                    public boolean isIdentity(EquationSystemIndex<AcVariableType, AcEquationType> index) {
+                        return identityRandom.nextInt(3) == 0;
+                    }
+                });
+            } else {
+                equationSystem.setVariablePairing(pairing);
+            }
         }
     }
 
@@ -272,14 +298,81 @@ class JacobianSolverLayoutFuzzTest {
         }
     }
 
-    private static void runSequence(long seed, MatrixFactory matrixFactory, int[] stats) {
+    /**
+     * Records the structure changes of an equation system (a term activation can also change it, by adding or removing
+     * a variable).
+     */
+    private static final class StructureChangeListener implements EquationSystemIndexListener<AcVariableType, AcEquationType> {
+        boolean changed = false;
+
+        @Override
+        public void onVariableChange(Variable<AcVariableType> variable, ChangeType changeType) {
+            changed = true;
+        }
+
+        @Override
+        public void onEquationChange(SingleEquation<AcVariableType, AcEquationType> equation, ChangeType changeType) {
+            changed = true;
+        }
+
+        @Override
+        public void onEquationTermChange(SingleEquationTerm<AcVariableType, AcEquationType> term) {
+            // values only
+        }
+
+        @Override
+        public void onEquationArrayChange(EquationArray<AcVariableType, AcEquationType> equationArray, ChangeType changeType) {
+            changed = true;
+        }
+
+        @Override
+        public void onEquationTermArrayChange(EquationTermArray<AcVariableType, AcEquationType> equationTermArray, int termNum, ChangeType changeType) {
+            // values only
+        }
+
+        @Override
+        public void onEquationIndexOrderChanged() {
+            changed = true;
+        }
+
+        @Override
+        public void onEquationTermConstantsChanged() {
+            // values only
+        }
+    }
+
+    /**
+     * Model matrix computed from the equations, independently of any Jacobian matrix. A second Jacobian matrix on the
+     * same equation system would not be an independent reference: the equations keep a single matrix element index per
+     * derivative (see {@link JacobianMatrix}).
+     */
+    private static DenseMatrix modelMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem) {
+        DenseMatrix a = new DenseMatrix(equationSystem.getIndex().getRowCount(), equationSystem.getIndex().getColumnCount());
+        for (SingleEquation<AcVariableType, AcEquationType> equation : equationSystem.getIndex().getSortedSingleEquationsToSolve()) {
+            equation.der((variable, value, matrixElementIndex) -> {
+                a.add(variable.getRow(), equation.getColumn(), value);
+                return matrixElementIndex; // keeps the element index of the Jacobian matrix
+            });
+        }
+        return a;
+    }
+
+    /**
+     * @param modeSwitch true to let the model pairings randomly declare the identity, and to hold the model matrix
+     *                   across value updates (as Kinsol does) at random steps
+     */
+    private static void runSequence(long seed, MatrixFactory matrixFactory, int[] stats, boolean modeSwitch) {
         Random random = new Random(seed);
         int m = 1 + random.nextInt(14);
         RandomSystem system = new RandomSystem(m, random);
+        system.randomIdentity = modeSwitch;
         system.setRandomPairing();
         EquationSystem<AcVariableType, AcEquationType> equationSystem = system.equationSystem;
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true);
-             var ref = new JacobianMatrix<>(equationSystem, new DenseMatrixFactory(), true, true)) {
+        Random holdRandom = new Random(seed + 12345);
+        Matrix held = null; // model matrix held by a consumer, valid until the next structure change
+        StructureChangeListener structureListener = new StructureChangeListener();
+        equationSystem.getIndex().addListener(structureListener);
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             for (int step = 0; step < 12; step++) {
                 String message = "seed " + seed + " step " + step + " " + matrixFactory.getClass().getSimpleName();
                 int op = step == 0 ? -1 : random.nextInt(6);
@@ -334,10 +427,26 @@ class JacobianSolverLayoutFuzzTest {
                     j.getMatrix();
                     continue;
                 }
-                // model matrix from a second Jacobian matrix that never factorizes
-                DenseMatrix a = copy(ref.getMatrix().toDense());
+                DenseMatrix a = modelMatrix(equationSystem);
                 boolean checked = false;
                 try {
+                    if (modeSwitch) {
+                        if (structureListener.changed) {
+                            held = null;
+                            structureListener.changed = false;
+                        }
+                        if (held != null) {
+                            // updated in place by the value updates
+                            j.forceUpdate();
+                            assertSame(held, j.getMatrix(), message);
+                            assertEquals(a, copy(held.toDense()), message + ": held model matrix not up to date");
+                            stats[4]++;
+                        }
+                        if (holdRandom.nextBoolean()) {
+                            held = j.getMatrix();
+                            assertEquals(a, copy(held.toDense()), message + ": model matrix differs from the reference");
+                        }
+                    }
                     checkLayout(j, a, step == 0 || op == 3 || op == 5, message);
                     if (j.getSolverLayout() != null) {
                         stats[0]++;
@@ -360,15 +469,32 @@ class JacobianSolverLayoutFuzzTest {
 
     @Test
     void testRandomSequences() {
-        int[] stats = new int[4];
+        int[] stats = new int[5];
         for (long seed = 0; seed < 1000; seed++) {
-            runSequence(seed, new SparseMatrixFactory(), stats);
-            runSequence(seed, new DenseMatrixFactory(), stats);
+            runSequence(seed, new SparseMatrixFactory(), stats, false);
+            runSequence(seed, new DenseMatrixFactory(), stats, false);
         }
         // the fuzz must exercise layouts, partial pairings and compared solves
         assertTrue(stats[0] > 3000, "layouts: " + stats[0]);
         assertTrue(stats[1] > 300, "partial layouts: " + stats[1]);
         assertTrue(stats[2] > 3000, "compared solves: " + stats[2]);
+    }
+
+    /**
+     * Same sequences with model pairings that randomly declare the identity, so that the Jacobian matrix switches between
+     * the direct fill of the model matrix and the solver layout at structure changes, and a consumer holding the model
+     * matrix across value updates.
+     */
+    @Test
+    void testRandomSequencesWithModeSwitches() {
+        int[] stats = new int[5];
+        for (long seed = 0; seed < 500; seed++) {
+            runSequence(seed, new SparseMatrixFactory(), stats, true);
+            runSequence(seed, new DenseMatrixFactory(), stats, true);
+        }
+        assertTrue(stats[0] > 1500, "layouts: " + stats[0]);
+        assertTrue(stats[2] > 2000, "compared solves: " + stats[2]);
+        assertTrue(stats[4] > 800, "held model matrix checks: " + stats[4]);
     }
 
     /**

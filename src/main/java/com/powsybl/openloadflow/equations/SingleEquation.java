@@ -185,21 +185,40 @@ public class SingleEquation<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     public void der(DerHandler<V> handler) {
         Objects.requireNonNull(handler);
+        derWithActivity((variable, value, hasActiveTerm, matrixElementIndex) -> handler.onDer(variable, value, matrixElementIndex));
+    }
+
+    /**
+     * Handler of the derivatives of an equation, also told whether at least one of the terms of the derivative is
+     * active.
+     */
+    interface ActivityDerHandler<V extends Enum<V> & Quantity> {
+        int onDer(Variable<V> variable, double value, boolean hasActiveTerm, int matrixElementIndex);
+    }
+
+    /**
+     * Same as {@link #der(DerHandler)}, also telling whether at least one of the terms of each derivative is active: a
+     * derivative whose terms are all inactive is still emitted (with a zero value) but is not part of the current
+     * structure of the equation.
+     */
+    void derWithActivity(ActivityDerHandler<V> handler) {
         int variableIndex = 0;
         for (Map.Entry<Variable<V>, List<EquationTerm<V, E>>> e : termsByVariable.entrySet()) {
             Variable<V> variable = e.getKey();
             int row = variable.getRow();
             if (row != -1) {
                 double value = 0;
+                boolean hasActiveTerm = false;
                 // create a derivative even if all terms are not active, to allow later reactivation of terms
                 // that won't create a new matrix element and a simple update of the matrix
                 for (EquationTerm<V, E> term : e.getValue()) {
                     if (term.isActive()) {
                         value += term.der(variable);
+                        hasActiveTerm = true;
                     }
                 }
                 int oldMatrixElementIndex = matrixElementIndexes == null ? -1 : matrixElementIndexes[variableIndex];
-                int matrixElementIndex = handler.onDer(variable, value, oldMatrixElementIndex);
+                int matrixElementIndex = handler.onDer(variable, value, hasActiveTerm, oldMatrixElementIndex);
                 if (matrixElementIndexes == null) {
                     matrixElementIndexes = new int[termsByVariable.size()];
                 }

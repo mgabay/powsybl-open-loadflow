@@ -438,7 +438,24 @@ public class EquationArray<V extends Enum<V> & Quantity, E extends Enum<E> & Qua
 
     public void der(DerHandler handler) {
         Objects.requireNonNull(handler);
+        derWithActivity((column, row, value, hasActiveTerm, matrixElementIndex) -> handler.onDer(column, row, value, matrixElementIndex));
+    }
 
+    /**
+     * Handler of the derivatives of the equations of the array, also told whether at least one of the terms of the
+     * derivative is active.
+     */
+    interface ActivityDerHandler {
+
+        int onDer(int column, int row, double value, boolean hasActiveTerm, int matrixElementIndex);
+    }
+
+    /**
+     * Same as {@link #der(DerHandler)}, also telling whether at least one of the terms of each derivative is active: a
+     * derivative whose terms are all inactive is still emitted (with a zero value) but is not part of the current
+     * structure of the equation.
+     */
+    void derWithActivity(ActivityDerHandler handler) {
         updateEquationDerivativeVectors();
         equationDerivativeVector.update(this);
 
@@ -458,6 +475,7 @@ public class EquationArray<V extends Enum<V> & Quantity, E extends Enum<E> & Qua
 
             // process term by term
             double value = 0;
+            boolean hasActiveTerm = false;
             int row = 0;
 
             AdditionalSingleTermsByEquation additionalTerms = null;
@@ -482,17 +500,20 @@ public class EquationArray<V extends Enum<V> & Quantity, E extends Enum<E> & Qua
                                 for (var term : additionalTerms.termsByVariable.get(v)) {
                                     if (term.isActive()) {
                                         value += term.der(v);
+                                        hasActiveTerm = true;
                                     }
                                 }
                             }
                         }
                     }
-                    onDer(handler, column, prevRow, value, valueIndex);
+                    onDer(handler, column, prevRow, value, hasActiveTerm, valueIndex);
                     valueIndex++;
                     value = 0;
+                    hasActiveTerm = false;
                 }
                 prevRow = row;
                 value += equationDerivativeVector.values[i];
+                hasActiveTerm |= equationDerivativeVector.active[i];
             }
 
             // remaining notif
@@ -504,12 +525,13 @@ public class EquationArray<V extends Enum<V> & Quantity, E extends Enum<E> & Qua
                             for (var term : additionalTerms.termsByVariable.get(v)) {
                                 if (term.isActive()) {
                                     value += term.der(v);
+                                    hasActiveTerm = true;
                                 }
                             }
                         }
                     }
                 }
-                onDer(handler, column, prevRow, value, valueIndex);
+                onDer(handler, column, prevRow, value, hasActiveTerm, valueIndex);
                 valueIndex++;
             }
 
@@ -517,12 +539,14 @@ public class EquationArray<V extends Enum<V> & Quantity, E extends Enum<E> & Qua
                 for (Variable<V> v : additionalTerms.termsByVariable.keySet()) {
                     if (v.getRow() != -1 && !computedRows.contains(v.getRow())) {
                         value = 0;
+                        hasActiveTerm = false;
                         for (var term : additionalTerms.termsByVariable.get(v)) {
                             if (term.isActive()) {
                                 value += term.der(v);
+                                hasActiveTerm = true;
                             }
                         }
-                        onDer(handler, column, v.getRow(), value, valueIndex);
+                        onDer(handler, column, v.getRow(), value, hasActiveTerm, valueIndex);
                         valueIndex++;
                     }
                 }
@@ -530,8 +554,8 @@ public class EquationArray<V extends Enum<V> & Quantity, E extends Enum<E> & Qua
         }
     }
 
-    private void onDer(DerHandler handler, int column, int row, double value, int valueIndex) {
-        int matrixElementIndex = handler.onDer(column, row, value, matrixElementIndexes.get(valueIndex));
+    private void onDer(ActivityDerHandler handler, int column, int row, double value, boolean hasActiveTerm, int valueIndex) {
+        int matrixElementIndex = handler.onDer(column, row, value, hasActiveTerm, matrixElementIndexes.get(valueIndex));
         matrixElementIndexes.set(valueIndex, matrixElementIndex);
     }
 

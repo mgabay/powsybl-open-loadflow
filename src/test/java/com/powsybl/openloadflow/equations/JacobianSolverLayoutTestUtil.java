@@ -9,6 +9,7 @@ package com.powsybl.openloadflow.equations;
 
 import com.powsybl.math.matrix.DenseMatrix;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -29,8 +30,12 @@ public final class JacobianSolverLayoutTestUtil {
      * @param pairs paired variable name by equation name, sorted by equation name
      * @param unpairedEquations names of the unpaired equations, in column order
      * @param unpairedVariables names of the unpaired variables, in row order
+     * @param completedEquations names of the equations whose pair comes from the structural completion (augmenting
+     *                           paths) rather than from the model pairing or the structural rules S1 and S2, in column
+     *                           order
      */
-    public record Pairing(Map<String, String> pairs, List<String> unpairedEquations, List<String> unpairedVariables) {
+    public record Pairing(Map<String, String> pairs, List<String> unpairedEquations, List<String> unpairedVariables,
+                          List<String> completedEquations) {
     }
 
     private JacobianSolverLayoutTestUtil() {
@@ -50,6 +55,7 @@ public final class JacobianSolverLayoutTestUtil {
         int[] columnPositions;
         int[] rowPositions;
         int pairCount;
+        int[] completedColumns;
         DenseMatrix solverMatrix;
         if (layout == null) {
             // identity layout: every column paired with the row of the same number (or nothing paired at all, which
@@ -61,11 +67,13 @@ public final class JacobianSolverLayoutTestUtil {
                 rowPositions[i] = i;
             }
             pairCount = n;
+            completedColumns = new int[0];
             solverMatrix = j.getMatrix().toDense();
         } else {
             columnPositions = layout.getColumnPositions();
             rowPositions = layout.getRowPositions();
             pairCount = layout.getPairCount();
+            completedColumns = layout.getCompletedColumns();
             solverMatrix = layout.getSolverMatrix().toDense();
         }
         String[] columnNameAtPosition = new String[n];
@@ -81,6 +89,7 @@ public final class JacobianSolverLayoutTestUtil {
         }
         List<String> unpairedEquations = List.of(columnNameAtPosition).subList(pairCount, n);
         List<String> unpairedVariables = List.of(rowNameAtPosition).subList(pairCount, n);
-        return new Pairing(pairs, unpairedEquations, unpairedVariables);
+        List<String> completedEquations = Arrays.stream(completedColumns).mapToObj(columnNames::get).toList();
+        return new Pairing(pairs, unpairedEquations, unpairedVariables, completedEquations);
     }
 }

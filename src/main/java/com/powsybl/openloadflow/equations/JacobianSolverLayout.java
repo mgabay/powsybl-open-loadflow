@@ -66,8 +66,16 @@ final class JacobianSolverLayout {
 
     private final int pairCount;
 
-    private JacobianSolverLayout(int pairCount, int[] columnPositions, int[] rowPositions, Matrix solverMatrix, int[] solverElementIndexes) {
+    /**
+     * Model columns whose pair comes from an augmenting path of the structural completion (see
+     * {@link JacobianPairing}), in increasing order.
+     */
+    private final int[] completedColumns;
+
+    private JacobianSolverLayout(int pairCount, int[] completedColumns, int[] columnPositions, int[] rowPositions, Matrix solverMatrix,
+                                 int[] solverElementIndexes) {
         this.pairCount = pairCount;
+        this.completedColumns = completedColumns;
         this.columnPositions = columnPositions;
         this.rowPositions = rowPositions;
         this.solverMatrix = solverMatrix;
@@ -136,7 +144,8 @@ final class JacobianSolverLayout {
                 }
             }
         }
-        return new JacobianSolverLayout(pairing.getPairCount(), columnPositions, identityRows ? null : rowPositions, solverMatrix, solverElementIndexes);
+        return new JacobianSolverLayout(pairing.getPairCount(), pairing.getCompletedColumns(), columnPositions, identityRows ? null : rowPositions,
+                solverMatrix, solverElementIndexes);
     }
 
     private static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> JacobianPairing<V, E> createPairing(EquationSystemIndex<V, E> index,
@@ -397,6 +406,14 @@ final class JacobianSolverLayout {
      */
     int getPairCount() {
         return pairCount;
+    }
+
+    /**
+     * @return the model columns paired by the structural completion (augmenting paths), in increasing order: not a
+     * copy, must not be modified
+     */
+    int[] getCompletedColumns() {
+        return completedColumns;
     }
 
     int[] getColumnPositions() {

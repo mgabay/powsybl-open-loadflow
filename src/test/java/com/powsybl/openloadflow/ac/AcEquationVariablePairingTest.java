@@ -149,8 +149,21 @@ class AcEquationVariablePairingTest {
                 () -> "pairing " + pairing);
     }
 
+    /**
+     * Check that the model pairing and the structural rules S1 and S2 pair everything, without structural completion.
+     */
     private static void assertFullyPaired(Pairing pairing) {
         assertEquals(List.of(), pairing.unpairedEquations(), () -> "pairing " + pairing);
+        assertEquals(List.of(), pairing.completedEquations(), () -> "pairing " + pairing);
+    }
+
+    /**
+     * Check that the given equation is the only one the model pairing leaves unpaired, and that the structural
+     * completion pairs it (possibly moving a few other pairs along its augmenting path) with nothing left over.
+     */
+    private static void assertCompletedFrom(Pairing pairing, String equationName) {
+        assertEquals(List.of(), pairing.unpairedEquations(), () -> "pairing " + pairing);
+        assertTrue(pairing.completedEquations().contains(equationName), () -> "pairing " + pairing);
     }
 
     /**
@@ -290,16 +303,17 @@ class AcEquationVariablePairingTest {
         }
         assertFullyPaired(pairing);
 
-        // the three generators control b5, a transformer and a line away: no direct action, left to the solver
+        // the three generators control b5, a transformer and a line away: no direct action, no model pair for the
+        // reactive power balance of b5 nor for the voltage of the first controller, connected by the structural
+        // completion through the buses in between
         String b5 = bus(network.getLoad("l5"));
         for (int i = 1; i <= 3; i++) {
             network.getGenerator("g" + i).getVoltageRegulation().setTerminal(network.getLoad("l5").getTerminal(), 413.4);
         }
-        pairing = runLoadFlow(network);
-        assertPair(pairing, b5, BUS_TARGET_V, b5, BUS_V);
-        assertEquals(List.of(name(b5, BUS_TARGET_Q)), pairing.unpairedEquations());
-        assertEquals(1, pairing.unpairedVariables().size());
-        assertTrue(pairing.unpairedVariables().get(0).endsWith("/" + BUS_V), pairing.unpairedVariables().get(0));
+        Pairing remotePairing = runLoadFlow(network);
+        assertPair(remotePairing, b5, BUS_TARGET_V, b5, BUS_V);
+        assertCompletedFrom(remotePairing, name(b5, BUS_TARGET_Q));
+        assertTrue(remotePairing.pairs().containsValue(name(bus(network.getGenerator("g1")), BUS_V)), () -> "pairing " + remotePairing);
     }
 
     @Test
@@ -344,11 +358,11 @@ class AcEquationVariablePairingTest {
         Network network = VoltageControlNetworkFactory.createWithShuntSharedRemoteControl();
         parameters.setShuntCompensatorVoltageControlOn(true);
         Pairing pairing = pairingAtStart(network, lfNetwork -> lfNetwork.getShunts().forEach(shunt -> shunt.setVoltageControlEnabled(true)));
-        // the shunts are behind transformers: no direct action on the controlled bus, left to the solver
-        assertEquals(1, pairing.unpairedEquations().size(), () -> "pairing " + pairing);
-        assertTrue(pairing.unpairedEquations().get(0).endsWith("/" + BUS_TARGET_Q), pairing.unpairedEquations().get(0));
-        assertEquals(1, pairing.unpairedVariables().size());
-        assertTrue(pairing.unpairedVariables().get(0).endsWith("/" + SHUNT_B), pairing.unpairedVariables().get(0));
+        // the shunts are behind transformers: no direct action on the controlled bus, no model pair for its reactive
+        // power balance nor for the susceptance of the first shunt; the structural completion connects them
+        assertEquals(List.of(), pairing.unpairedEquations(), () -> "pairing " + pairing);
+        assertTrue(pairing.completedEquations().stream().anyMatch(name -> name.endsWith("/" + BUS_TARGET_Q)), () -> "pairing " + pairing);
+        assertEquals(2, pairing.pairs().values().stream().filter(name -> name.endsWith("/" + SHUNT_B)).count(), () -> "pairing " + pairing);
         assertTrue(pairing.pairs().entrySet().stream()
                 .anyMatch(e -> e.getKey().endsWith("/" + DISTR_SHUNT_B) && e.getValue().endsWith("/" + SHUNT_B)
                         && e.getKey().split("/")[0].equals(e.getValue().split("/")[0])), () -> "pairing " + pairing);
@@ -364,11 +378,12 @@ class AcEquationVariablePairingTest {
         assertPair(pairing, "l34", BRANCH_TARGET_Q2, bus(network.getGenerator("g4")), BUS_V);
         assertFullyPaired(pairing);
 
-        // g4 controls the reactive flow of l12, not connected to its bus: left to the solver
+        // g4 controls the reactive flow of l12, not connected to its bus: no model pair, the structural completion
+        // connects the flow target to the voltage of g4's bus through the buses in between
         network = ReactivePowerControlNetworkFactory.createWithGeneratorRemoteControl2();
         pairing = runLoadFlow(network);
-        assertEquals(List.of(name("l12", BRANCH_TARGET_Q2)), pairing.unpairedEquations());
-        assertEquals(List.of(name(bus(network.getGenerator("g4")), BUS_V)), pairing.unpairedVariables());
+        assertCompletedFrom(pairing, name("l12", BRANCH_TARGET_Q2));
+        assertTrue(pairing.pairs().containsValue(name(bus(network.getGenerator("g4")), BUS_V)), "pairing");
     }
 
     @Test
@@ -388,11 +403,12 @@ class AcEquationVariablePairingTest {
         assertFullyPaired(pairing);
         runLoadFlow(network);
 
-        // PS1 controls the flow of L1: the phase shift is not in the controlled flow, left to the solver
+        // PS1 controls the flow of L1: the phase shift is not in the controlled flow, no model pair; the structural
+        // completion connects the flow target to the phase shift through the angles in between
         ps1.getPhaseTapChanger().setRegulationTerminal(network.getLine("L1").getTerminal1());
         pairing = pairingAtStart(network, lfNetwork -> lfNetwork.getBranchById("PS1").setPhaseControlEnabled(true));
-        assertEquals(List.of(name("L1", BRANCH_TARGET_P1)), pairing.unpairedEquations());
-        assertEquals(List.of(name("PS1", BRANCH_ALPHA1)), pairing.unpairedVariables());
+        assertCompletedFrom(pairing, name("L1", BRANCH_TARGET_P1));
+        assertTrue(pairing.pairs().containsValue(name("PS1", BRANCH_ALPHA1)), "pairing");
     }
 
     @Test
@@ -431,10 +447,11 @@ class AcEquationVariablePairingTest {
         Pairing pairing = run.pairing();
         LfBus slackBus = run.network().getSynchronousNetworks().getFirst().getSlackBuses().get(0);
         assertNotEquals(reference, slackBus.getId());
-        // the reference bus balance and the slack bus angle are not causally linked: left to the solver
+        // the reference bus balance and the slack bus angle have no model pair: the structural completion connects
+        // them through the buses in between
         assertPair(pairing, reference, BUS_TARGET_PHI, reference, BUS_PHI);
-        assertEquals(List.of(name(reference, BUS_TARGET_P)), pairing.unpairedEquations());
-        assertEquals(List.of(name(slackBus.getId(), BUS_PHI)), pairing.unpairedVariables());
+        assertCompletedFrom(pairing, name(reference, BUS_TARGET_P));
+        assertTrue(pairing.pairs().containsValue(name(slackBus.getId(), BUS_PHI)), () -> "pairing " + pairing);
         runLoadFlow(network);
     }
 
@@ -602,16 +619,15 @@ class AcEquationVariablePairingTest {
         assertZeroImpedancePairs(run.pairing(), run.network());
         runLoadFlow(network);
 
-        // slack bus outside the tree: as without zero impedance branches, one active power balance and one angle are
-        // not causally linked and are left to the solver
+        // slack bus outside the tree: as without zero impedance branches, one active power balance and one angle have
+        // no model pair; the structural completion connects them, moving only active power balances (variable types
+        // kept: no balance paired with an angle of the other half)
         String b2 = bus(network.getGenerator("g2"));
         parametersExt.setSlackBusesIds(List.of(b2));
         Pairing pairing = run(network, true, false).pairing();
-        assertEquals(1, pairing.unpairedEquations().size(), () -> "pairing " + pairing);
-        assertTrue(pairing.unpairedEquations().get(0).endsWith("/" + BUS_TARGET_P), () -> "pairing " + pairing);
-        assertEquals(1, pairing.unpairedVariables().size(), () -> "pairing " + pairing);
-        assertTrue(pairing.unpairedVariables().get(0).endsWith("/" + BUS_PHI) || pairing.unpairedVariables().get(0).endsWith("/" + DUMMY_P),
-                () -> "pairing " + pairing);
+        assertEquals(List.of(), pairing.unpairedEquations(), () -> "pairing " + pairing);
+        assertFalse(pairing.completedEquations().isEmpty(), () -> "pairing " + pairing);
+        assertTrue(pairing.completedEquations().stream().allMatch(name -> name.endsWith("/" + BUS_TARGET_P)), () -> "pairing " + pairing);
         runLoadFlow(network);
     }
 

@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.Arrays;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -139,13 +140,21 @@ class JacobianCustomEquationSystemTest {
     }
 
     /**
-     * Position of the equation in the solver numbering: the pair of its position is the variable at the same position.
+     * Solver positions of the columns (equations): a null layout is the identity.
+     */
+    private static int[] columnPositionsOrIdentity(JacobianSolverLayout layout, int n) {
+        return layout != null ? layout.getColumnPositions() : identity(n);
+    }
+
+    /**
+     * Solver positions of the rows (variables): the pair of a column position is the variable at the same position. A
+     * null layout is the identity.
      */
     private static int[] rowPositionsOrIdentity(JacobianSolverLayout layout, int n) {
-        int[] rowPositions = layout.getRowPositions();
-        if (rowPositions != null) {
-            return rowPositions;
-        }
+        return layout != null ? layout.getRowPositions() : identity(n);
+    }
+
+    private static int[] identity(int n) {
         int[] identity = new int[n];
         for (int i = 0; i < n; i++) {
             identity[i] = i;
@@ -159,18 +168,19 @@ class JacobianCustomEquationSystemTest {
         createSystem();
         try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
             JacobianSolverLayout layout = j.getSolverLayout();
-            assertNotNull(layout);
-            int[] columnPositions = layout.getColumnPositions();
+            int[] columnPositions = columnPositionsOrIdentity(layout, 5);
             int[] rowPositions = rowPositionsOrIdentity(layout, 5);
-            assertEquals(3, layout.getPairCount());
+            // S1 and S2 pairs
             assertEquals(rowPositions[row(CustomVariableType.X, 0)], columnPositions[column(CustomEquationType.TARGET, 0)]);
             assertEquals(rowPositions[row(CustomVariableType.X, 1)], columnPositions[column(CustomEquationType.TARGET, 1)]);
             assertEquals(rowPositions[row(CustomVariableType.Z, 0)], columnPositions[column(CustomEquationType.LAW, 0)]);
-            // unpaired equations and variables come last
-            assertTrue(columnPositions[column(CustomEquationType.SUM, 0)] >= 3);
-            assertTrue(columnPositions[column(CustomEquationType.SUM, 1)] >= 3);
-            assertTrue(rowPositions[row(CustomVariableType.Y, 0)] >= 3);
-            assertTrue(rowPositions[row(CustomVariableType.Y, 1)] >= 3);
+            // the sums have no own variable: the structural completion pairs them with the remaining variables, SUM(0)
+            // with Y0 (Y1 would leave Y0 to SUM(1), which does not depend on it)
+            assertEquals(rowPositions[row(CustomVariableType.Y, 0)], columnPositions[column(CustomEquationType.SUM, 0)]);
+            assertEquals(rowPositions[row(CustomVariableType.Y, 1)], columnPositions[column(CustomEquationType.SUM, 1)]);
+            if (layout != null) {
+                assertEquals(5, layout.getPairCount());
+            }
             JacobianLayoutInvariants.check(j, TOLERANCE);
         }
     }
@@ -207,7 +217,8 @@ class JacobianCustomEquationSystemTest {
     }
 
     /**
-     * The model pairing has priority over the structural rules, even when it takes the variable of a forced pair: the
+     * The model pairing has priority over the structural rules S1 and S2, even when it takes the variable of a forced
+     * pair; the structural completion then gives the forced equation its only variable back, moving the model pair: the
      * layout must stay a valid permutation and solve correctly.
      */
     @ParameterizedTest
@@ -215,15 +226,20 @@ class JacobianCustomEquationSystemTest {
     void testModelPairingStealingAForcedVariable(MatrixFactory matrixFactory) {
         createSystem();
         // LAW(0) -> X0 (it depends on X0): TARGET(0) then cannot get X0 through S1
-        equationSystem.setVariablePairing(context -> context.pair(CustomEquationType.LAW, 0, CustomVariableType.X, 0));
+        boolean[] modelPairAccepted = new boolean[1];
+        equationSystem.setVariablePairing(context -> modelPairAccepted[0] = context.pair(CustomEquationType.LAW, 0, CustomVariableType.X, 0));
         try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
             JacobianSolverLayout layout = j.getSolverLayout();
-            assertNotNull(layout);
-            int[] columnPositions = layout.getColumnPositions();
+            assertTrue(modelPairAccepted[0]);
+            int[] columnPositions = columnPositionsOrIdentity(layout, 5);
             int[] rowPositions = rowPositionsOrIdentity(layout, 5);
-            assertEquals(rowPositions[row(CustomVariableType.X, 0)], columnPositions[column(CustomEquationType.LAW, 0)]);
-            // TARGET(0) depends on X0 only, which the model took: unpaired
-            assertTrue(columnPositions[column(CustomEquationType.TARGET, 0)] >= layout.getPairCount());
+            // TARGET(0) depends on X0 only: the completion gives it X0 back, and LAW(0) takes another of its variables
+            assertEquals(rowPositions[row(CustomVariableType.X, 0)], columnPositions[column(CustomEquationType.TARGET, 0)]);
+            assertNotEquals(rowPositions[row(CustomVariableType.X, 0)], columnPositions[column(CustomEquationType.LAW, 0)]);
+            assertNotNull(layout);
+            assertEquals(5, layout.getPairCount());
+            assertTrue(Arrays.stream(layout.getCompletedColumns()).anyMatch(c -> c == column(CustomEquationType.TARGET, 0)));
+            assertTrue(Arrays.stream(layout.getCompletedColumns()).anyMatch(c -> c == column(CustomEquationType.LAW, 0)));
             JacobianLayoutInvariants.check(j, TOLERANCE);
         }
     }
@@ -237,8 +253,8 @@ class JacobianCustomEquationSystemTest {
     void testStructureChangeRecomputesPairing(MatrixFactory matrixFactory) {
         createSystem();
         try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
-            JacobianSolverLayout layout = j.getSolverLayout();
-            assertEquals(3, layout.getPairCount());
+            // fully paired (S1, S2 and the completion), in model order: identity layout
+            assertNull(j.getSolverLayout());
             JacobianLayoutInvariants.check(j, TOLERANCE);
 
             // fix X0 differently: TARGET(0) off. The system is no longer square (5 variables, 4 equations)
@@ -248,9 +264,7 @@ class JacobianCustomEquationSystemTest {
 
             // back to a square system
             equationSystem.getEquation(0, CustomEquationType.TARGET).orElseThrow().setActive(true);
-            JacobianSolverLayout newLayout = j.getSolverLayout();
-            assertNotNull(newLayout);
-            assertEquals(3, newLayout.getPairCount());
+            assertNull(j.getSolverLayout());
             JacobianLayoutInvariants.check(j, TOLERANCE);
         }
     }

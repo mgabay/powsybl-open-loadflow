@@ -10,6 +10,7 @@ package com.powsybl.openloadflow.equations;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.IntStream;
 
 /**
  * Pairing of the columns (equations) of a Jacobian with its rows (variables), computed for one structure.
@@ -22,16 +23,32 @@ import java.util.Objects;
  *     <li>S2: otherwise, a column whose structural entries contain exactly one variable of the equation's own
  *     element (same element type and number) is paired with it. With zero or several candidates, the choice would
  *     need domain knowledge or a numerical criterion, so the column is left unpaired.</li>
+ *     <li>S3: finally, each column still unpaired is paired through a shortest augmenting path of the structure
+ *     (breadth first search, no values): the column takes the row of a paired column, which takes the row of another
+ *     one, and so on until an unpaired row is reached, so that few pairs are moved. Paths that keep the
+ *     variable type of each moved column (e.g. an active power balance moving from one angle to another, never to a
+ *     voltage magnitude, which would mix the two halves of the decoupled load flow) are searched first, and any path
+ *     only if there is none. For instance, when the angle reference bus is not the slack bus, the active power
+ *     balance of the reference bus (its angle is taken by the reference) is connected through the active power
+ *     balances of the buses in between to the angle of the slack bus (which has no balance equation). This completes
+ *     the pairing cheaply where the model gives no rule; without it, the solver's own structural matching (e.g. KLU's
+ *     depth first search) may move many more pairs. A column with no augmenting path (structurally singular system)
+ *     is left unpaired.</li>
  * </ol>
- * The remaining columns and rows are left to the solver. Every pair is checked: a row and a column are paired at
- * most once and only on a structural entry, i.e. an entry with at least one active term (an entry whose terms are all
- * inactive is exactly zero: pairing it would give the solver a zero pivot). The result is deterministic: it depends
- * only on the structure, the column and row numbering and the model pairing.
+ * The remaining columns and rows, if any, are left to the solver. Every pair is checked: a row and a column are paired
+ * at most once and only on a structural entry, i.e. an entry with at least one active term (an entry whose terms are
+ * all inactive is exactly zero: pairing it would give the solver a zero pivot). The result is deterministic: it
+ * depends only on the structure, the column and row numbering and the model pairing.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
 final class JacobianPairing<V extends Enum<V> & Quantity, E extends Enum<E> & Quantity>
         implements EquationVariablePairing.Context<V, E> {
+
+    /**
+     * Mark of the rows skipped by the augmenting path searches, see {@link #completeWithAugmentingPaths(boolean)}.
+     */
+    private static final int DEAD_ROW = -1;
 
     private final List<E> columnTypes;
 
@@ -50,6 +67,9 @@ final class JacobianPairing<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     private final int[] rowToColumn;
 
     private int pairCount = 0;
+
+    // columns whose pair was set or moved by an augmenting path (S3), null if none
+    private boolean[] completedColumns;
 
     // lazily built lookup tables: [type ordinal][element num] -> column or row, -1 if absent
     private int[][] columnsByType;
@@ -106,6 +126,92 @@ final class JacobianPairing<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 }
             }
         }
+        // S3: shortest augmenting paths for the columns still unpaired, keeping the variable type of moved columns first
+        if (pairCount < Math.min(getColumnCount(), getRowCount())) {
+            completeWithAugmentingPaths(true);
+        }
+        if (pairCount < Math.min(getColumnCount(), getRowCount())) {
+            completeWithAugmentingPaths(false);
+        }
+    }
+
+    /**
+     * Pair each unpaired column, in column order, through a shortest augmenting path: a breadth first search from the
+     * column alternates structural entries (column to row) and pairs (row to its paired column) until it reaches an
+     * unpaired row; the pairs along the path are then shifted by one. Pairs of single-entry columns (S1 and the
+     * single-variable targets of the model) can never be moved this way.
+     * <p>
+     * The rows visited by a search that fails can be skipped by all later searches: from such a row, alternating paths
+     * only reach paired rows, and a later augmenting path cannot go through any of them (it would then have been found
+     * from that row), so their pairs never change. Each failed search therefore costs only its new rows, and the
+     * usual case (few unpaired columns, short paths) costs far less than the Jacobian construction.
+     * <p>
+     * When the variable type is kept, a paired column can only move to a row of the same variable type as its current
+     * row, so the restriction of an already paired column never changes; the start column becomes paired, so its own
+     * moves only get more restricted afterwards. The rows skipped after a failed search thus stay unreachable, and the
+     * argument above still holds within each pass (the skipped rows are not carried over to the second pass).
+     *
+     * @param keepVariableTypes true to only move paired columns to rows of the same variable type
+     */
+    private void completeWithAugmentingPaths(boolean keepVariableTypes) {
+        int columnCount = getColumnCount();
+        int rowCount = getRowCount();
+        int[] rowStamp = new int[rowCount]; // stamp of the last search that visited the row, DEAD_ROW if skipped
+        int[] rowParentColumn = new int[rowCount]; // column through which the row was reached by the current search
+        int[] columnQueue = new int[columnCount];
+        int[] visitedRows = new int[rowCount];
+        int stamp = 0;
+        for (int startColumn = 0; startColumn < columnCount; startColumn++) {
+            if (columnToRow[startColumn] != -1) {
+                continue;
+            }
+            stamp++;
+            int queueHead = 0;
+            int queueTail = 0;
+            int visitedRowCount = 0;
+            int freeRow = -1;
+            columnQueue[queueTail++] = startColumn;
+            while (queueHead < queueTail && freeRow == -1) {
+                int column = columnQueue[queueHead++];
+                V pairedRowType = keepVariableTypes && columnToRow[column] != -1 ? rowTypes.get(columnToRow[column]) : null;
+                for (int i = columnStart[column]; i < columnStart[column + 1]; i++) {
+                    int row = rowIndices[i];
+                    if (rowStamp[row] == stamp || rowStamp[row] == DEAD_ROW
+                            || pairedRowType != null && rowTypes.get(row) != pairedRowType) {
+                        continue;
+                    }
+                    rowStamp[row] = stamp;
+                    rowParentColumn[row] = column;
+                    visitedRows[visitedRowCount++] = row;
+                    if (rowToColumn[row] == -1) {
+                        freeRow = row;
+                        break;
+                    }
+                    // each paired column is reached through its own row only, so it is queued at most once
+                    columnQueue[queueTail++] = rowToColumn[row];
+                }
+            }
+            if (freeRow != -1) {
+                // shift the pairs along the path, from the unpaired row back to the start column
+                int row = freeRow;
+                while (row != -1) {
+                    int column = rowParentColumn[row];
+                    int previousRow = columnToRow[column]; // -1 for the start column
+                    columnToRow[column] = row;
+                    rowToColumn[row] = column;
+                    if (completedColumns == null) {
+                        completedColumns = new boolean[columnCount];
+                    }
+                    completedColumns[column] = true;
+                    row = previousRow;
+                }
+                pairCount++;
+            } else {
+                for (int i = 0; i < visitedRowCount; i++) {
+                    rowStamp[visitedRows[i]] = DEAD_ROW;
+                }
+            }
+        }
     }
 
     private int findUniqueOwnElementRow(int column) {
@@ -135,6 +241,24 @@ final class JacobianPairing<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     int getPairCount() {
         return pairCount;
+    }
+
+    /**
+     * @return true if the pair of the column was set or moved by an augmenting path (S3), the other pairs being those
+     * of the model and of the structural rules S1 and S2
+     */
+    boolean isCompleted(int column) {
+        return completedColumns != null && completedColumns[column];
+    }
+
+    /**
+     * @return the columns for which {@link #isCompleted} is true, in increasing order
+     */
+    int[] getCompletedColumns() {
+        if (completedColumns == null) {
+            return new int[0];
+        }
+        return IntStream.range(0, getColumnCount()).filter(column -> completedColumns[column]).toArray();
     }
 
     /**

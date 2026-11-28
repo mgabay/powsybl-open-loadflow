@@ -38,6 +38,8 @@ the Jacobian is permuted so that each equation lies on the diagonal with the var
 with its phase angle, its reactive power balance with its voltage magnitude, a voltage target with the voltage magnitude of the controlled bus, the
 reactive power balance of a remotely controlled bus with the voltage magnitude of its controller bus, and so on. The linear solver then starts from
 physically meaningful pivots, which makes the solves more accurate. The permutation does not change the equation system nor its solution.
+Equations without such a natural variable are paired through a few changes of the other pairs (short augmenting paths of the Jacobian
+structure, preferring paths that keep the variable type of each moved equation).
 
 We now have defined how the main core of the load flow works with the inner loops (by default Newton-Raphson iterations) to solve the equation system.
 To simulate all the regulations, the load flow will tweak the equations through outer loops.

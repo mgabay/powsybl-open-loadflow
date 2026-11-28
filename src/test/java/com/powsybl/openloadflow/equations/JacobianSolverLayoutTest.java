@@ -30,6 +30,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.Arrays;
 import java.util.Random;
 import java.util.stream.Stream;
 
@@ -224,19 +225,18 @@ class JacobianSolverLayoutTest {
         try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
             JacobianSolverLayout layout = j.getSolverLayout();
             assertNotNull(layout);
-            // only the single variable equations are paired: the angle reference and the voltage targets, P and Q
-            // equations have two own variables (V and phi) and are left to the solver
+            // S1 pairs the single variable equations: the angle reference and the voltage targets; P and Q equations
+            // have two own variables (V and phi), S2 leaves them unpaired, and the structural completion pairs them
+            int n = equationSystem.getIndex().getColumnCount();
             long voltageControlledBusCount = network.getBuses().stream().filter(LfBus::isGeneratorVoltageControlled).count();
-            assertEquals(1 + voltageControlledBusCount, layout.getPairCount());
-            // paired items first
+            assertEquals(n, layout.getPairCount());
+            assertEquals(n - 1 - voltageControlledBusCount, layout.getCompletedColumns().length);
             for (var bus : network.getBuses()) {
                 int vRow = equationSystem.getVariable(bus.getNum(), AcVariableType.BUS_V).getRow();
                 if (bus.isGeneratorVoltageControlled()) {
                     int column = equationSystem.getEquation(bus.getNum(), AcEquationType.BUS_TARGET_V).orElseThrow().getColumn();
-                    assertTrue(layout.getColumnPositions()[column] < layout.getPairCount());
                     assertEquals(layout.getColumnPositions()[column], layout.getRowPositions()[vRow]);
-                } else {
-                    assertTrue(layout.getRowPositions()[vRow] >= layout.getPairCount());
+                    assertFalse(Arrays.stream(layout.getCompletedColumns()).anyMatch(c -> c == column));
                 }
             }
             if (matrixFactory instanceof SparseMatrixFactory) {
@@ -326,12 +326,23 @@ class JacobianSolverLayoutTest {
             assertSame(layout, j.getSolverLayout());
 
             // structure change: the entry P0 / phi0 only has an inactive term, it is no longer structural and the pair
-            // is rejected (P0 then has a single structural entry, V0, already taken by Q0)
+            // is rejected (P0 then has a single structural entry, V0, taken by Q0 in the model pairing): the structural
+            // completion gives V0 to P0 and phi0 to Q0
             v1Equation.setActive(false);
             layout = j.getSolverLayout();
             assertFalse(pDiagonalIsStructural[0]);
-            assertEquals(1, layout.getPairCount());
-            assertSolverMatrixIsPermutedModelMatrix(j);
+            int pColumn = system.getEquation(0, AcEquationType.BUS_TARGET_P).orElseThrow().getColumn();
+            int qColumn = system.getEquation(0, AcEquationType.BUS_TARGET_Q).orElseThrow().getColumn();
+            int phiRow = system.getVariable(0, AcVariableType.BUS_PHI).getRow();
+            int vRow = system.getVariable(0, AcVariableType.BUS_V).getRow();
+            // a null layout is the identity
+            int[] columnPositions = layout != null ? layout.getColumnPositions() : new int[] {0, 1};
+            int[] rowPositions = layout != null ? layout.getRowPositions() : new int[] {0, 1};
+            assertEquals(columnPositions[pColumn], rowPositions[vRow]);
+            assertEquals(columnPositions[qColumn], rowPositions[phiRow]);
+            if (layout != null) {
+                assertSolverMatrixIsPermutedModelMatrix(j);
+            }
         }
     }
 

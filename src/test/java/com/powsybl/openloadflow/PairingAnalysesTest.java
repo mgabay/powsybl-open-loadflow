@@ -157,6 +157,7 @@ class PairingAnalysesTest {
                 .setShuntCompensatorVoltageControlOn(true)
                 .setPhaseShifterRegulationOn(true);
         OpenLoadFlowParameters.create(parameters)
+                .setJacobianNaturalPairing(OpenLoadFlowParameters.JacobianNaturalPairingMode.ENABLED)
                 .setSlackBusSelectionMode(SlackBusSelectionMode.MOST_MESHED)
                 .setGeneratorReactivePowerRemoteControl(true)
                 .setTransformerReactivePowerControl(true);
@@ -493,6 +494,7 @@ class PairingAnalysesTest {
                 .setDistributedSlack(true)
                 .setBalanceType(LoadFlowParameters.BalanceType.PROPORTIONAL_TO_GENERATION_P_MAX);
         OpenLoadFlowParameters.create(lfParameters)
+                .setJacobianNaturalPairing(OpenLoadFlowParameters.JacobianNaturalPairingMode.ENABLED)
                 .setSlackBusSelectionMode(SlackBusSelectionMode.NAME)
                 .setSlackBusesIds(List.of(slackBusId));
         return parameters;

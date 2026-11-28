@@ -193,7 +193,7 @@ class JacobianSolverLayoutTest {
     @MethodSource("matrixFactories")
     void testFullPairing(MatrixFactory matrixFactory) {
         setBusPairing();
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             JacobianSolverLayout layout = j.getSolverLayout();
             assertNotNull(layout);
             int n = equationSystem.getIndex().getColumnCount();
@@ -222,7 +222,7 @@ class JacobianSolverLayoutTest {
     @MethodSource("matrixFactories")
     void testStructuralPairingOnly(MatrixFactory matrixFactory) {
         equationSystem.setVariablePairing(null);
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
             JacobianSolverLayout layout = j.getSolverLayout();
             assertNotNull(layout);
             // S1 pairs the single variable equations: the angle reference and the voltage targets; P and Q equations
@@ -258,7 +258,7 @@ class JacobianSolverLayoutTest {
             assertFalse(context.hasDerivative(column, row));
             assertFalse(context.pair(column, row));
         });
-        try (var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory())) {
+        try (var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory(), true, true)) {
             assertSolvesMatchModelMatrix(j);
         }
     }
@@ -266,7 +266,7 @@ class JacobianSolverLayoutTest {
     @Test
     void testValuesAndStructureUpdates() {
         setBusPairing();
-        try (var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory())) {
+        try (var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory(), true, true)) {
             assertSolvesMatchModelMatrix(j);
 
             // new state: values only, the layout is kept and its solver matrix updated
@@ -316,7 +316,7 @@ class JacobianSolverLayoutTest {
             context.pair(pColumn, phiRow);
             context.pair(AcEquationType.BUS_TARGET_Q, 0, AcVariableType.BUS_V, 0);
         });
-        try (var j = new JacobianMatrix<>(system, new DenseMatrixFactory())) {
+        try (var j = new JacobianMatrix<>(system, new DenseMatrixFactory(), true, true)) {
             JacobianSolverLayout layout = j.getSolverLayout();
             assertTrue(pDiagonalIsStructural[0]);
             assertEquals(3, layout.getPairCount());
@@ -390,7 +390,7 @@ class JacobianSolverLayoutTest {
         EquationSystem<AcVariableType, AcEquationType> singleEquationSystem = new EquationSystem<>(AcEquationType.class, network);
         singleEquationSystem.createEquation(0, AcEquationType.BUS_TARGET_V)
                 .addTerm(singleEquationSystem.getVariable(0, AcVariableType.BUS_V).createTerm());
-        try (var j = new JacobianMatrix<>(singleEquationSystem, new SparseMatrixFactory())) {
+        try (var j = new JacobianMatrix<>(singleEquationSystem, new SparseMatrixFactory(), true, true)) {
             assertNull(j.getSolverLayout());
             double[] b = {0.5};
             j.solveTransposed(b);
@@ -399,7 +399,7 @@ class JacobianSolverLayoutTest {
 
         // no equation
         EquationSystem<AcVariableType, AcEquationType> emptySystem = new EquationSystem<>(AcEquationType.class, network);
-        try (var j = new JacobianMatrix<>(emptySystem, new DenseMatrixFactory())) {
+        try (var j = new JacobianMatrix<>(emptySystem, new DenseMatrixFactory(), true, true)) {
             assertNull(j.getSolverLayout());
         }
     }
@@ -407,7 +407,7 @@ class JacobianSolverLayoutTest {
     @Test
     void testWrongRightHandSideSize() {
         setBusPairing();
-        try (var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory())) {
+        try (var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory(), true, true)) {
             assertNotNull(j.getSolverLayout());
             double[] b = new double[3];
             assertThrows(MatrixException.class, () -> j.solve(b));

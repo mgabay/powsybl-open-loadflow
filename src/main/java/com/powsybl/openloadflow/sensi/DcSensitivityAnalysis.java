@@ -88,6 +88,7 @@ public class DcSensitivityAnalysis extends AbstractSensitivityAnalysis<DcVariabl
                 .setNetworkParameters(networkParameters)
                 .setEquationSystemCreationParameters(equationSystemCreationParameters)
                 .setMatrixFactory(matrixFactory)
+                .setJacobianNaturalPairing(parametersExt.getJacobianNaturalPairing().isEnabled(false, matrixFactory))
                 .setDistributedSlack(lfParameters.isDistributedSlack())
                 // Currently the DC sensitivity analysis does not check slack distribution success or failure and runs always in
                 // mode LEAVE_ON_SLACK_BUS

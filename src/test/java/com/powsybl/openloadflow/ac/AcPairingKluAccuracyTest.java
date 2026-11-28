@@ -121,7 +121,7 @@ class AcPairingKluAccuracyTest {
         List<Double> errors = new ArrayList<>();
         try (var targetVector = new AcTargetVector(lfNetwork, equationSystem);
              var equationVector = new EquationVector<>(equationSystem);
-             var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory())) {
+             var j = new JacobianMatrix<>(equationSystem, new SparseMatrixFactory(), true, true)) {
             for (int iteration = 0; iteration < NEWTON_ITERATIONS; iteration++) {
                 if (iteration == 3 && pvBus != null) {
                     equationSystem.getEquation(pvBus.getNum(), AcEquationType.BUS_TARGET_V).orElseThrow().setActive(false);

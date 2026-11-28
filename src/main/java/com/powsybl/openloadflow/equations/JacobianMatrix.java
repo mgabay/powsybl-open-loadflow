@@ -41,6 +41,12 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private final boolean invalidateValuesWhenStateUpdate; // in DC mode, there is no need to recompute derivatives after state update
 
+    /**
+     * True to give the LU decomposition a solver layout built from the natural equation/variable pairing, false to
+     * decompose the model matrix as it is.
+     */
+    private final boolean naturalPairing;
+
     protected Matrix matrix;
 
     private LUDecomposition lu;
@@ -79,14 +85,34 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private Status status = Status.STRUCTURE_INVALID;
 
-    public JacobianMatrix(EquationSystem<V, E> equationSystem, MatrixFactory matrixFactory, boolean invalidateValuesWhenStateUpdate) {
+    /**
+     * @param invalidateValuesWhenStateUpdate false if the derivatives do not depend on the state (linear system)
+     * @param naturalPairing true to give the LU decomposition the Jacobian with each equation paired on the diagonal with
+     *                       the variable it naturally determines (see {@link JacobianSolverLayout}), false to decompose
+     *                       the Jacobian in model numbering
+     */
+    public JacobianMatrix(EquationSystem<V, E> equationSystem, MatrixFactory matrixFactory, boolean invalidateValuesWhenStateUpdate,
+                          boolean naturalPairing) {
         this.equationSystem = Objects.requireNonNull(equationSystem);
         this.matrixFactory = Objects.requireNonNull(matrixFactory);
         this.invalidateValuesWhenStateUpdate = invalidateValuesWhenStateUpdate;
+        this.naturalPairing = naturalPairing;
         equationSystem.getIndex().addListener(this);
         equationSystem.getStateVector().addListener(this);
     }
 
+    /**
+     * A Jacobian matrix without natural pairing: the LU decomposition gets the Jacobian in model numbering.
+     *
+     * @param invalidateValuesWhenStateUpdate false if the derivatives do not depend on the state (linear system)
+     */
+    public JacobianMatrix(EquationSystem<V, E> equationSystem, MatrixFactory matrixFactory, boolean invalidateValuesWhenStateUpdate) {
+        this(equationSystem, matrixFactory, invalidateValuesWhenStateUpdate, false);
+    }
+
+    /**
+     * A Jacobian matrix of a nonlinear system (derivatives updated at each state update), without natural pairing.
+     */
     public JacobianMatrix(EquationSystem<V, E> equationSystem, MatrixFactory matrixFactory) {
         this(equationSystem, matrixFactory, true);
     }
@@ -188,7 +214,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
         lastEntryCount = entries.getCount();
 
-        layout = JacobianSolverLayout.create(equationSystem, entries, matrixFactory);
+        layout = naturalPairing ? JacobianSolverLayout.create(equationSystem, entries, matrixFactory) : null;
         if (layout == null) {
             // the LU decomposition is done on the model matrix
             buildModelMatrix(entries);

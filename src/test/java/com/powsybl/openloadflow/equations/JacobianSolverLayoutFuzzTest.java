@@ -278,8 +278,8 @@ class JacobianSolverLayoutFuzzTest {
         RandomSystem system = new RandomSystem(m, random);
         system.setRandomPairing();
         EquationSystem<AcVariableType, AcEquationType> equationSystem = system.equationSystem;
-        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory);
-             var ref = new JacobianMatrix<>(equationSystem, new DenseMatrixFactory())) {
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true);
+             var ref = new JacobianMatrix<>(equationSystem, new DenseMatrixFactory(), true, true)) {
             for (int step = 0; step < 12; step++) {
                 String message = "seed " + seed + " step " + step + " " + matrixFactory.getClass().getSimpleName();
                 int op = step == 0 ? -1 : random.nextInt(6);

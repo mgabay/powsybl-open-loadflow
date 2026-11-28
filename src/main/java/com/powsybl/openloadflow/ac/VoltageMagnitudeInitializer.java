@@ -12,6 +12,7 @@ import com.powsybl.commons.PowsyblException;
 import com.powsybl.commons.report.ReportNode;
 import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.openloadflow.equations.*;
+import com.powsybl.openloadflow.lf.AbstractLoadFlowParameters;
 import com.powsybl.openloadflow.network.*;
 import com.powsybl.openloadflow.network.util.NetworkReports;
 import com.powsybl.openloadflow.network.util.VoltageInitializer;
@@ -164,10 +165,28 @@ public class VoltageMagnitudeInitializer implements VoltageInitializer {
 
     private final MatrixFactory matrixFactory;
 
+    private final boolean jacobianNaturalPairing;
+
+    /**
+     * An initializer that solves its linear system without natural pairing (in model numbering).
+     */
     public VoltageMagnitudeInitializer(boolean transformerVoltageControlOn, MatrixFactory matrixFactory, double lowImpedanceThreshold) {
+        this(transformerVoltageControlOn, matrixFactory, lowImpedanceThreshold, false);
+    }
+
+    /**
+     * @param jacobianNaturalPairing see {@link AbstractLoadFlowParameters#isJacobianNaturalPairing()}
+     */
+    public VoltageMagnitudeInitializer(boolean transformerVoltageControlOn, MatrixFactory matrixFactory, double lowImpedanceThreshold,
+                                       boolean jacobianNaturalPairing) {
+        this.jacobianNaturalPairing = jacobianNaturalPairing;
         this.transformerVoltageControlOn = transformerVoltageControlOn;
         this.matrixFactory = Objects.requireNonNull(matrixFactory);
         this.lowImpedanceThreshold = lowImpedanceThreshold;
+    }
+
+    public boolean isJacobianNaturalPairing() {
+        return jacobianNaturalPairing;
     }
 
     private static void initTarget(Equation<InitVmVariableType, InitVmEquationType> equation, LfNetwork network, double[] targets) {
@@ -216,7 +235,7 @@ public class VoltageMagnitudeInitializer implements VoltageInitializer {
             }
         }
 
-        try (JacobianMatrix<InitVmVariableType, InitVmEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory)) {
+        try (JacobianMatrix<InitVmVariableType, InitVmEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, jacobianNaturalPairing)) {
             double[] targets = TargetVector.createArray(network, equationSystem, new TargetVector.Initializer<InitVmVariableType, InitVmEquationType>() {
                 @Override
                 public void initialize(SingleEquation<InitVmVariableType, InitVmEquationType> equation, LfNetwork network, double[] targets) {

@@ -11,6 +11,8 @@ import com.powsybl.iidm.network.Network;
 import com.powsybl.iidm.network.test.EurostagTutorialExample1Factory;
 import com.powsybl.math.matrix.DenseMatrix;
 import com.powsybl.math.matrix.DenseMatrixFactory;
+import com.powsybl.math.matrix.MatrixFactory;
+import com.powsybl.math.matrix.SparseMatrixFactory;
 import com.powsybl.openloadflow.equations.VariableSet;
 import com.powsybl.openloadflow.network.FirstSlackBusSelector;
 import com.powsybl.openloadflow.network.LfBus;
@@ -18,6 +20,8 @@ import com.powsybl.openloadflow.network.LfNetwork;
 import com.powsybl.openloadflow.network.impl.LfNetworkLoaderImpl;
 import com.powsybl.openloadflow.test.networks.ShuntNetworkFactory;
 import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -53,6 +57,23 @@ class AdmittanceMatrixTest {
             assertEquals(87.155, 1.0 / y.getZ(nhv1, nhv2).abs(), 1e-3);
             assertEquals(55.629, 1.0 / y.getZ(nhv2, nload).abs(), 1e-3);
             assertEquals(28.582, 1.0 / y.getZ(ngen, nload).abs(), 1e-3);
+        }
+    }
+
+    @Test
+    void testNoNaturalPairing() {
+        // the admittance matrix is only read through getMatrix(), it is never decomposed through the Jacobian matrix:
+        // no equation/variable pairing (nor solver layout) is computed to build it, whatever the matrix factory
+        Network network = EurostagTutorialExample1Factory.create();
+        LfNetwork lfNetwork = LfNetwork.load(network, new LfNetworkLoaderImpl(), new FirstSlackBusSelector()).get(0);
+        for (MatrixFactory matrixFactory : new MatrixFactory[] {new DenseMatrixFactory(), new SparseMatrixFactory()}) {
+            var ySystem = AdmittanceEquationSystem.create(lfNetwork, new VariableSet<>());
+            AtomicInteger pairingComputations = new AtomicInteger();
+            ySystem.getEquationSystem().setVariablePairing(context -> pairingComputations.incrementAndGet());
+            try (var y = AdmittanceMatrix.create(ySystem, matrixFactory)) {
+                assertEquals(8, y.getMatrix().getRowCount());
+            }
+            assertEquals(0, pairingComputations.get());
         }
     }
 

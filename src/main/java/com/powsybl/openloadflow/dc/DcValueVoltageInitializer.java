@@ -14,6 +14,7 @@ import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.openloadflow.OpenLoadFlowParameters;
 import com.powsybl.openloadflow.dc.equations.DcApproximationType;
 import com.powsybl.openloadflow.dc.equations.DcEquationSystemCreationParameters;
+import com.powsybl.openloadflow.lf.AbstractLoadFlowParameters;
 import com.powsybl.openloadflow.network.*;
 import com.powsybl.openloadflow.network.util.NetworkReports;
 import com.powsybl.openloadflow.network.util.VoltageInitializer;
@@ -42,8 +43,24 @@ public class DcValueVoltageInitializer implements VoltageInitializer {
 
     private final int maxOuterLoopIterations;
 
+    private final boolean jacobianNaturalPairing;
+
+    /**
+     * An initializer whose DC load flow solves its linear system without natural pairing (in model numbering).
+     */
     public DcValueVoltageInitializer(LfNetworkParameters networkParameters, boolean distributedSlack, LoadFlowParameters.BalanceType balanceType,
                                      boolean useTransformerRatio, DcApproximationType dcApproximationType, MatrixFactory matrixFactory, int maxOuterLoopIterations) {
+        this(networkParameters, distributedSlack, balanceType, useTransformerRatio, dcApproximationType, matrixFactory, maxOuterLoopIterations,
+                false);
+    }
+
+    /**
+     * @param jacobianNaturalPairing see {@link AbstractLoadFlowParameters#isJacobianNaturalPairing()}
+     */
+    public DcValueVoltageInitializer(LfNetworkParameters networkParameters, boolean distributedSlack, LoadFlowParameters.BalanceType balanceType,
+                                     boolean useTransformerRatio, DcApproximationType dcApproximationType, MatrixFactory matrixFactory, int maxOuterLoopIterations,
+                                     boolean jacobianNaturalPairing) {
+        this.jacobianNaturalPairing = jacobianNaturalPairing;
         this.networkParameters = Objects.requireNonNull(networkParameters);
         this.distributedSlack = distributedSlack;
         this.balanceType = Objects.requireNonNull(balanceType);
@@ -51,6 +68,10 @@ public class DcValueVoltageInitializer implements VoltageInitializer {
         this.dcApproximationType = Objects.requireNonNull(dcApproximationType);
         this.matrixFactory = Objects.requireNonNull(matrixFactory);
         this.maxOuterLoopIterations = maxOuterLoopIterations;
+    }
+
+    public boolean isJacobianNaturalPairing() {
+        return jacobianNaturalPairing;
     }
 
     @Override
@@ -79,6 +100,7 @@ public class DcValueVoltageInitializer implements VoltageInitializer {
                 .setNetworkParameters(networkParametersDcInit)
                 .setEquationSystemCreationParameters(creationParameters)
                 .setMatrixFactory(matrixFactory)
+                .setJacobianNaturalPairing(jacobianNaturalPairing)
                 .setDistributedSlack(distributedSlack)
                 .setBalanceType(balanceType)
                 .setSetVToNan(false)

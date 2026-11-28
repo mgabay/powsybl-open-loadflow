@@ -18,10 +18,15 @@ import com.powsybl.contingency.strategy.condition.TrueCondition;
 import com.powsybl.contingency.violations.LimitViolation;
 import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
 import com.powsybl.iidm.network.Identifiable;
+import com.powsybl.iidm.network.Line;
 import com.powsybl.iidm.network.Network;
+import com.powsybl.iidm.network.ThreeSides;
+import com.powsybl.iidm.network.TwoSides;
+import com.powsybl.loadflow.LoadFlowParameters;
 import com.powsybl.math.matrix.DenseMatrixFactory;
 import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.math.matrix.SparseMatrixFactory;
+import com.powsybl.openloadflow.OpenLoadFlowParameters;
 import com.powsybl.openloadflow.ac.JacobianStructurePreservationTestUtil;
 import com.powsybl.openloadflow.graph.EvenShiloachGraphDecrementalConnectivityFactory;
 import com.powsybl.openloadflow.test.CountingMatrixFactory;
@@ -136,7 +141,13 @@ class OpenSecurityAnalysisJacobianStructurePreservationTest {
 
     private static SecurityAnalysisResult run(Network network, List<Contingency> contingencies, MatrixFactory matrixFactory, int threadCount,
                                               boolean preserveJacobianStructure) {
+        return run(network, contingencies, new LoadFlowParameters(), matrixFactory, threadCount, preserveJacobianStructure);
+    }
+
+    private static SecurityAnalysisResult run(Network network, List<Contingency> contingencies, LoadFlowParameters loadFlowParameters,
+                                              MatrixFactory matrixFactory, int threadCount, boolean preserveJacobianStructure) {
         SecurityAnalysisParameters parameters = new SecurityAnalysisParameters();
+        parameters.setLoadFlowParameters(loadFlowParameters);
         parameters.addExtension(OpenSecurityAnalysisParameters.class, new OpenSecurityAnalysisParameters().setThreadCount(threadCount));
         Set<String> contingencyIds = contingencies.stream().map(Contingency::getId).collect(Collectors.toSet());
         List<OperatorStrategy> operatorStrategies = createOperatorStrategies().stream()
@@ -286,5 +297,67 @@ class OpenSecurityAnalysisJacobianStructurePreservationTest {
             assertEquals(withoutPreservation.getUpdatesWithPivotReuse(), withPreservation.getUpdatesWithPivotReuse(), context);
             assertEquals(withPreservation.getDecompositions(), withPreservation.getCloses(), context);
         }
+    }
+
+    /**
+     * IEEE 14 with an automation system opening the line between buses 7 and 8 as soon as the line between buses 7 and 9
+     * carries a current: bus 8 is lost during the base case load flow, so that the converged base case structure is a
+     * strict subset of the first structure built.
+     */
+    private static Network createNetworkWithBusLostByAutomationSystem() {
+        Network network = IeeeCdfNetworkFactory.create14();
+        Line line = network.getLine("L7-8-1");
+        line.getTerminal1().getVoltageLevel().getSubstation().orElseThrow()
+                .newOverloadManagementSystem()
+                .setId("L7-8-1-tripping")
+                .setEnabled(true)
+                .setMonitoredElementId("L7-9-1")
+                .setMonitoredElementSide(ThreeSides.ONE)
+                .newBranchTripping()
+                    .setKey("L7-8-1-key")
+                    .setBranchToOperateId(line.getId())
+                    .setSideToOperate(TwoSides.ONE)
+                    .setCurrentLimit(1)
+                .add()
+                .add();
+        return network;
+    }
+
+    /**
+     * The reference structure is the converged base case one, also when the base case structure is mapped onto the
+     * first structure built (here a strict subset of it, a bus being lost by an automation system): its matrix is built
+     * and fully decomposed once, the base case and the contingencies are then solved on it, with the same results as
+     * without preservation.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"dense", SPARSE})
+    void testBaseCaseMappedOntoFirstStructure(String factoryName) {
+        Network network = createNetworkWithBusLostByAutomationSystem();
+        // without reactive limits, so that no contingency adds an equation (PV to PQ switching)
+        LoadFlowParameters loadFlowParameters = new LoadFlowParameters().setUseReactiveLimits(false);
+        OpenLoadFlowParameters.create(loadFlowParameters).setSimulateAutomationSystems(true);
+        List<Contingency> contingencies = List.of(
+                busLoss("Bus3Loss", "L2-3-1", "L3-4-1"),
+                Contingency.line("L4-5-1"),
+                busLoss("Island1314", "L6-13-1", "L12-13-1", "L9-14-1"),
+                busLoss("Bus12Loss", "L6-12-1", "L12-13-1"),
+                Contingency.line("L9-10-1"));
+
+        CountingMatrixFactory matrixFactory = new CountingMatrixFactory(createMatrixFactory(factoryName));
+        SecurityAnalysisResult result = run(network, contingencies, loadFlowParameters, matrixFactory, 1, true);
+        // the first structure and the base case one, built when chosen as the reference, which the contingencies are
+        // mapped onto
+        assertEquals(2, matrixFactory.getMatrices().size());
+        assertEquals(matrixFactory.getMatrices().get(0).getRowCount() - 2, matrixFactory.getMatrices().get(1).getRowCount());
+        assertEquals(2, matrixFactory.getDecompositions());
+        assertEquals(matrixFactory.getDecompositions(), matrixFactory.getCloses());
+        assertTrue(result.getPreContingencyResult().getNetworkResult().getBranchResult("L7-8-1") == null
+                || Double.isNaN(result.getPreContingencyResult().getNetworkResult().getBranchResult("L7-8-1").getP1()));
+
+        SecurityAnalysisResult withoutPreservation = run(network, contingencies, loadFlowParameters, createMatrixFactory(factoryName), 1, false);
+        assertEquals(contingencies.size(), result.getPostContingencyResults().size());
+        assertCloseResults(network, withoutPreservation, result, Tolerances.ROUNDING);
+        assertCloseNetworkResults(network, withoutPreservation.getPreContingencyResult().getNetworkResult(),
+                result.getPreContingencyResult().getNetworkResult(), Tolerances.ROUNDING, "pre-contingency");
     }
 }

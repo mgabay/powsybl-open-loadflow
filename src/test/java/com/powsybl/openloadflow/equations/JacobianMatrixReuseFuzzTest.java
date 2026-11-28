@@ -497,7 +497,13 @@ class JacobianMatrixReuseFuzzTest {
             // the reference structure has been reused, values being re-factorized without pivot reuse
             assertTrue(matrixFactory.getDecompositions() < noReuseMatrixFactory.getDecompositions(), "full decompositions");
             assertTrue(matrixFactory.getUpdatesWithoutPivotReuse() > noReuseMatrixFactory.getUpdatesWithoutPivotReuse(), "updates without pivot reuse");
-            assertEquals(noReuseMatrixFactory.getUpdatesWithPivotReuse(), matrixFactory.getUpdatesWithPivotReuse(), "updates with pivot reuse");
+            if (preserveStructure) {
+                // a mapped structure chosen as the reference is fully decomposed, also when its values only have to be
+                // updated
+                assertTrue(matrixFactory.getUpdatesWithPivotReuse() <= noReuseMatrixFactory.getUpdatesWithPivotReuse(), "updates with pivot reuse");
+            } else {
+                assertEquals(noReuseMatrixFactory.getUpdatesWithPivotReuse(), matrixFactory.getUpdatesWithPivotReuse(), "updates with pivot reuse");
+            }
         }
         assertEquals(matrixFactory.getDecompositions(), matrixFactory.getCloses(), "LU decompositions released");
     }

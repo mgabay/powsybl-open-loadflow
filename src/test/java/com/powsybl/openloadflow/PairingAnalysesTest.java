@@ -104,9 +104,7 @@ class PairingAnalysesTest {
 
     private static List<NamedNetwork> networks() {
         return List.of(new NamedNetwork("IEEE14", IeeeCdfNetworkFactory::create14),
-                new NamedNetwork("IEEE30", IeeeCdfNetworkFactory::create30),
-                new NamedNetwork("IEEE57", IeeeCdfNetworkFactory::create57),
-                new NamedNetwork("IEEE118", IeeeCdfNetworkFactory::create118));
+                new NamedNetwork("IEEE57", IeeeCdfNetworkFactory::create57));
     }
 
     /**

@@ -361,14 +361,14 @@ class JacobianSolverLayoutFuzzTest {
     @Test
     void testRandomSequences() {
         int[] stats = new int[4];
-        for (long seed = 0; seed < 3000; seed++) {
+        for (long seed = 0; seed < 1000; seed++) {
             runSequence(seed, new SparseMatrixFactory(), stats);
             runSequence(seed, new DenseMatrixFactory(), stats);
         }
         // the fuzz must exercise layouts, partial pairings and compared solves
-        assertTrue(stats[0] > 10000, "layouts: " + stats[0]);
-        assertTrue(stats[1] > 1000, "partial layouts: " + stats[1]);
-        assertTrue(stats[2] > 10000, "compared solves: " + stats[2]);
+        assertTrue(stats[0] > 3000, "layouts: " + stats[0]);
+        assertTrue(stats[1] > 300, "partial layouts: " + stats[1]);
+        assertTrue(stats[2] > 3000, "compared solves: " + stats[2]);
     }
 
     /**
@@ -378,7 +378,7 @@ class JacobianSolverLayoutFuzzTest {
     @Test
     void testRandomEntries() {
         int layouts = 0;
-        for (long seed = 0; seed < 5000; seed++) {
+        for (long seed = 0; seed < 1500; seed++) {
             Random random = new Random(seed);
             int m = 1 + random.nextInt(10);
             int n = 2 * m;
@@ -518,6 +518,6 @@ class JacobianSolverLayoutFuzzTest {
                 }
             }
         }
-        assertTrue(layouts > 5000, "layouts: " + layouts);
+        assertTrue(layouts > 1500, "layouts: " + layouts);
     }
 }

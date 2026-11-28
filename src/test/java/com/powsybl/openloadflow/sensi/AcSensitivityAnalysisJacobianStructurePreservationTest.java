@@ -116,6 +116,11 @@ class AcSensitivityAnalysisJacobianStructurePreservationTest {
 
     private static SensitivityAnalysisResult run(Network network, List<Contingency> contingencies, MatrixFactory matrixFactory, int threadCount,
                                                  boolean preserveJacobianStructure) {
+        return run(network, contingencies, createFactors(network), matrixFactory, threadCount, preserveJacobianStructure);
+    }
+
+    private static SensitivityAnalysisResult run(Network network, List<Contingency> contingencies, List<SensitivityFactor> factors, MatrixFactory matrixFactory,
+                                                 int threadCount, boolean preserveJacobianStructure) {
         SensitivityAnalysisParameters parameters = new SensitivityAnalysisParameters();
         parameters.addExtension(OpenSensitivityAnalysisParameters.class, new OpenSensitivityAnalysisParameters().setThreadCount(threadCount));
         SensitivityAnalysisRunParameters runParameters = new SensitivityAnalysisRunParameters()
@@ -123,7 +128,7 @@ class AcSensitivityAnalysisJacobianStructurePreservationTest {
                 .setContingencies(contingencies);
         return JacobianStructurePreservationTestUtil.run(preserveJacobianStructure, () ->
                 new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory))
-                        .run(network, createFactors(network), runParameters));
+                        .run(network, factors, runParameters));
     }
 
     private record Key(String contingencyId, int factorIndex) {
@@ -220,5 +225,46 @@ class AcSensitivityAnalysisJacobianStructurePreservationTest {
             assertEquals(withoutPreservation.getUpdatesWithPivotReuse(), withPreservation.getUpdatesWithPivotReuse(), context);
             assertEquals(withPreservation.getDecompositions(), withPreservation.getCloses(), context);
         }
+    }
+
+    /**
+     * Active power flows of all branches per injection of each of the first generators, and voltage of the bus of each
+     * of these generators per its target voltage.
+     */
+    private static List<SensitivityFactor> createFactors(Network network, int generatorCount) {
+        List<SensitivityFactor> factors = new ArrayList<>();
+        for (Generator generator : network.getGeneratorStream().limit(generatorCount).toList()) {
+            for (Branch<?> branch : network.getBranches()) {
+                factors.add(new SensitivityFactor(SensitivityFunctionType.BRANCH_ACTIVE_POWER_1, branch.getId(),
+                        SensitivityVariableType.INJECTION_ACTIVE_POWER, generator.getId(), false, ContingencyContext.all()));
+            }
+            factors.add(new SensitivityFactor(SensitivityFunctionType.BUS_VOLTAGE, generator.getTerminal().getBusBreakerView().getBus().getId(),
+                    SensitivityVariableType.BUS_TARGET_VOLTAGE, generator.getId(), false, ContingencyContext.all()));
+        }
+        return factors;
+    }
+
+    /**
+     * IEEE 118 and 300 buses networks with KLU, outages of their first 100 branches, some of them losing buses (2 and 13
+     * full decompositions avoided): same statuses (including failures of the load flow on the 300 buses network) and same
+     * values within rounding tolerances as without preservation; with preservation, exactly the same values on 3 threads
+     * and in the reverse order.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {118, 300})
+    void testLargerNetworks(int busCount) {
+        Network network = busCount == 118 ? IeeeCdfNetworkFactory.create118() : IeeeCdfNetworkFactory.create300();
+        List<Contingency> contingencies = network.getBranchStream().limit(100).map(branch -> Contingency.branch(branch.getId())).toList();
+        List<SensitivityFactor> factors = createFactors(network, 6);
+        SensitivityAnalysisResult withoutPreservation = run(network, contingencies, factors, new SparseMatrixFactory(), 1, false);
+        SensitivityAnalysisResult result = run(network, contingencies, factors, new SparseMatrixFactory(), 1, true);
+        assertEquals(busCount == 300, indexStatuses(result).containsValue(SensitivityAnalysisResult.Status.FAILURE));
+        assertEquals(indexValues(withoutPreservation).size(), indexValues(result).size());
+        assertCloseValues(withoutPreservation, result, TOLERANCE);
+
+        assertCloseValues(result, run(network, contingencies, factors, new SparseMatrixFactory(), 3, true), 0);
+        List<Contingency> reversed = new ArrayList<>(contingencies);
+        Collections.reverse(reversed);
+        assertCloseValues(result, run(network, reversed, factors, new SparseMatrixFactory(), 1, true), 0);
     }
 }

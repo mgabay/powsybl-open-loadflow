@@ -45,6 +45,24 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private LUDecomposition lu;
 
+    /**
+     * Element index in {@link #matrix} of each Jacobian entry recorded by {@link #initDer()}, null while
+     * {@link #matrix} is not built.
+     */
+    private int[] modelElementIndexes;
+
+    /**
+     * Jacobian entries of the current structure, with their current values, kept while {@link #matrix} is not built
+     * (solver layout only), so that it can be built on demand.
+     */
+    private JacobianEntries entries;
+
+    /**
+     * Layout of the matrix given to the LU decomposition, built from the natural equation/variable pairing, or null
+     * if the LU decomposition is done on {@link #matrix} directly.
+     */
+    private JacobianSolverLayout layout;
+
     protected enum Status {
         VALID,
         VALUES_INVALID, // same structure but values have to be updated
@@ -123,8 +141,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         int rowCount = equationSystem.getIndex().getRowCount();
         int columnCount = equationSystem.getIndex().getColumnCount();
 
-        int estimatedNonZeroValueCount = rowCount * 3;
-        matrix = matrixFactory.create(rowCount, columnCount, estimatedNonZeroValueCount);
+        int estimatedNonZeroValueCount = estimateNonZeroValueCount(rowCount);
 
         // When initializing the matrix, it must be filled in the column order (in case of SparseMatrix)
         //
@@ -138,28 +155,75 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         Iterator<SingleEquation<V, E>> itSortedSingleEquation = equationSystem.getIndex().getSortedSingleEquationsToSolve().iterator();
         Iterator<EquationArray<V, E>> itSortedEquationArray = equationSystem.getIndex().getSortedEquationArraysToSolve().iterator();
 
+        // derivatives are first recorded as entries: the equations keep the entry number as their matrix element index,
+        // and each entry is then mapped to its element in the model matrix and, if any, in the solver matrix of the
+        // layout (see JacobianSolverLayout)
+        JacobianEntries entries = new JacobianEntries(columnCount, estimatedNonZeroValueCount);
+
         SingleEquation<V, E> eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
         EquationArray<V, E> eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
         int index = 0; // index is either the column number of SingleEquation, either the first column of EquationArray
         while (eq != null || eqArray != null) {
             while (eq != null && index == eq.getColumn()) { // Compute derivatives of all SingleEquations until next EquationArray
                 final int column = index;
-                eq.der((variable, value, matrixElementIndex) -> {
-                    int row = variable.getRow();
-                    return matrix.addAndGetIndex(row, column, value);
-                });
+                eq.derWithActivity((variable, value, hasActiveTerm, matrixElementIndex) ->
+                        entries.add(variable.getRow(), column, value, hasActiveTerm));
                 index++;
                 eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
             }
             while (eqArray != null && index == eqArray.getFirstColumn()) { // Compute derivatives of next EquationArrays
-                eqArray.der((column, row, value, matrixElementIndex) ->
-                        matrix.addAndGetIndex(row, column, value));
+                eqArray.derWithActivity((column, row, value, hasActiveTerm, matrixElementIndex) ->
+                        entries.add(row, column, value, hasActiveTerm));
                 index += eqArray.getLength();
                 eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
             }
         }
 
+        layout = JacobianSolverLayout.create(equationSystem, entries, matrixFactory);
+        if (layout == null) {
+            // the LU decomposition is done on the model matrix
+            buildModelMatrix(entries);
+        } else {
+            // the model matrix is only needed by consumers of getMatrix(): built on demand, which saves building and
+            // updating a second copy of the Jacobian in the usual case (Newton-Raphson only solves)
+            matrix = null;
+            modelElementIndexes = null;
+            this.entries = entries;
+        }
+
         LOGGER.debug(PERFORMANCE_MARKER, "Jacobian matrix built in {} us", stopwatch.elapsed(TimeUnit.MICROSECONDS));
+    }
+
+    private static int estimateNonZeroValueCount(int rowCount) {
+        return rowCount * 3;
+    }
+
+    /**
+     * Build the model matrix from the recorded entries (in column order, as required to fill a SparseMatrix).
+     */
+    private void buildModelMatrix(JacobianEntries entries) {
+        int rowCount = equationSystem.getIndex().getRowCount();
+        int columnCount = equationSystem.getIndex().getColumnCount();
+        matrix = matrixFactory.create(rowCount, columnCount, estimateNonZeroValueCount(rowCount));
+        int[] columnStart = entries.getColumnStart();
+        modelElementIndexes = new int[entries.getCount()];
+        for (int column = 0; column < columnCount; column++) {
+            for (int entry = columnStart[column]; entry < columnStart[column + 1]; entry++) {
+                modelElementIndexes[entry] = matrix.addAndGetIndex(entries.getRow(entry), column, entries.getValue(entry));
+            }
+        }
+        this.entries = null;
+    }
+
+    private void updateEntry(int entry, double value) {
+        if (matrix != null) {
+            matrix.addAtIndex(modelElementIndexes[entry], value);
+        } else {
+            entries.setValue(entry, value);
+        }
+        if (layout != null) {
+            layout.addValue(entry, value);
+        }
     }
 
     private void clearLu() {
@@ -177,17 +241,22 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     protected void updateDer() {
         Stopwatch stopwatch = Stopwatch.createStarted();
 
-        matrix.reset();
+        if (matrix != null) {
+            matrix.reset();
+        }
+        if (layout != null) {
+            layout.getSolverMatrix().reset();
+        }
         for (SingleEquation<V, E> eq : equationSystem.getIndex().getSortedSingleEquationsToSolve()) {
-            eq.der((variable, value, matrixElementIndex) -> {
-                matrix.addAtIndex(matrixElementIndex, value);
-                return matrixElementIndex; // don't change element index
+            eq.der((variable, value, entry) -> {
+                updateEntry(entry, value);
+                return entry; // don't change element index
             });
         }
         for (var eq : equationSystem.getIndex().getSortedEquationArraysToSolve()) {
-            eq.der((column, row, value, matrixElementIndex) -> {
-                matrix.addAtIndex(matrixElementIndex, value);
-                return matrixElementIndex; // don't change element index
+            eq.der((column, row, value, entry) -> {
+                updateEntry(entry, value);
+                return entry; // don't change element index
             });
         }
 
@@ -246,9 +315,24 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         }
     }
 
+    /**
+     * Get the Jacobian matrix in model numbering (columns are equations, rows are variables). With a solver layout,
+     * it is built at the first call after a structure change, and then kept up to date with the values.
+     */
     public Matrix getMatrix() {
         update();
+        if (matrix == null) {
+            buildModelMatrix(entries);
+        }
         return matrix;
+    }
+
+    /**
+     * @return the layout of the matrix given to the LU decomposition, or null if it is {@link #getMatrix()} itself
+     */
+    JacobianSolverLayout getSolverLayout() {
+        update();
+        return layout;
     }
 
     /**
@@ -268,11 +352,11 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private LUDecomposition getLUDecomposition() {
         checkSquare();
-        Matrix m = getMatrix();
+        update();
         if (lu == null) {
             Stopwatch stopwatch = Stopwatch.createStarted();
 
-            lu = m.decomposeLU();
+            lu = layout != null ? layout.getSolverMatrix().decomposeLU() : matrix.decomposeLU();
 
             LOGGER.debug(PERFORMANCE_MARKER, "LU decomposition done in {} us", stopwatch.elapsed(TimeUnit.MICROSECONDS));
         }
@@ -281,22 +365,42 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     /** Requires a square equation system. */
     public void solve(double[] b) {
-        getLUDecomposition().solve(b);
+        LUDecomposition luDecomposition = getLUDecomposition();
+        if (layout != null) {
+            layout.solve(luDecomposition, b);
+        } else {
+            luDecomposition.solve(b);
+        }
     }
 
     /** Requires a square equation system. */
     public void solveTransposed(double[] b) {
-        getLUDecomposition().solveTransposed(b);
+        LUDecomposition luDecomposition = getLUDecomposition();
+        if (layout != null) {
+            layout.solveTransposed(luDecomposition, b);
+        } else {
+            luDecomposition.solveTransposed(b);
+        }
     }
 
     /** Requires a square equation system. */
     public void solve(DenseMatrix b) {
-        getLUDecomposition().solve(b);
+        LUDecomposition luDecomposition = getLUDecomposition();
+        if (layout != null) {
+            layout.solve(luDecomposition, b);
+        } else {
+            luDecomposition.solve(b);
+        }
     }
 
     /** Requires a square equation system. */
     public void solveTransposed(DenseMatrix b) {
-        getLUDecomposition().solveTransposed(b);
+        LUDecomposition luDecomposition = getLUDecomposition();
+        if (layout != null) {
+            layout.solveTransposed(luDecomposition, b);
+        } else {
+            luDecomposition.solveTransposed(b);
+        }
     }
 
     @Override
@@ -304,6 +408,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         equationSystem.getIndex().removeListener(this);
         equationSystem.getStateVector().removeListener(this);
         matrix = null;
+        modelElementIndexes = null;
+        entries = null;
+        layout = null;
         clearLu();
     }
 }

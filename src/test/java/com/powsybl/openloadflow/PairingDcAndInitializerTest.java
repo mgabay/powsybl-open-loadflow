@@ -41,7 +41,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * DC load flow (spec A5: no built-in rule, structural pairing only, identity layouts cost nothing) and the
+ * DC load flow (identity pairing without layout on plain networks, see DcEquationVariablePairing) and the
  * {@link VoltageMagnitudeInitializer} equation system (a custom {@code EquationSystem} of the code base, solved with
  * a {@code JacobianMatrix}), with dense and sparse matrices.
  *

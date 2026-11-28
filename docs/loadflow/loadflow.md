@@ -41,6 +41,13 @@ physically meaningful pivots, which makes the solves more accurate. The permutat
 Equations without such a natural variable are paired through a few changes of the other pairs (short augmenting paths of the Jacobian
 structure, preferring paths that keep the variable type of each moved equation). By default, this is done for AC load flows with the sparse LU decomposition, see the [`jacobianNaturalPairing`](parameters.md#jacobiannaturalpairing) parameter.
 
+The DC equation system is paired the same way: the active power balance of each bus with its phase angle. Its numbering already puts these pairs on
+the diagonal, so the matrix is usually given to the solver as it is. Two cases need a permutation: zero impedance branches, where the phase angle
+equality of a branch determines the angle of one of its buses and the power balance of that bus the flow of the branch, and a reference bus that is
+not the slack bus (e.g. reference bus selected by generator priority), where the power balances along a shortest path from the reference bus to the
+slack bus are paired with the angle of the next bus of the path. The DC equation system is permuted only if the
+[`jacobianNaturalPairing`](parameters.md#jacobiannaturalpairing) parameter is `ENABLED`.
+
 We now have defined how the main core of the load flow works with the inner loops (by default Newton-Raphson iterations) to solve the equation system.
 To simulate all the regulations, the load flow will tweak the equations through outer loops.
 ## Outer loops: Tweaking the equation system

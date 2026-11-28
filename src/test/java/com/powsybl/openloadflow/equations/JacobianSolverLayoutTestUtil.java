@@ -42,6 +42,15 @@ public final class JacobianSolverLayoutTestUtil {
     }
 
     /**
+     * @return true if the model pairing of the equation system declares the identity for its current structure (see
+     * {@link EquationVariablePairing#isIdentity})
+     */
+    public static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> boolean isIdentityModelPairing(EquationSystem<V, E> equationSystem) {
+        EquationVariablePairing<V, E> pairing = equationSystem.getVariablePairing();
+        return pairing != null && pairing.isIdentity(equationSystem.getIndex());
+    }
+
+    /**
      * Get the pairing of the current structure of a Jacobian matrix, and check that every paired diagonal entry of
      * the solver matrix is a nonzero value (a structurally present entry with a nonzero derivative at the current
      * state).

@@ -302,6 +302,55 @@ class JacobianCustomEquationSystemTest {
     }
 
     /**
+     * A model pairing that declares the identity before any computation ({@link EquationVariablePairing#isIdentity}):
+     * no pairing is computed and the LU gets the model matrix, filled directly. The pairing is only a hint, so the
+     * solution is the same even though this system is not paired by its numbering. Value updates (term deactivation,
+     * same structure) go directly to the elements of the model matrix.
+     */
+    @ParameterizedTest
+    @MethodSource("factories")
+    void testIdentityModelPairing(MatrixFactory matrixFactory) {
+        createSystem();
+        equationSystem.setVariablePairing(new EquationVariablePairing<>() {
+            @Override
+            public void pair(Context<CustomVariableType, CustomEquationType> context) {
+                fail("no pairing must be computed for an identity pairing");
+            }
+
+            @Override
+            public boolean isIdentity(EquationSystemIndex<CustomVariableType, CustomEquationType> index) {
+                return true;
+            }
+        });
+        try (var j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
+            assertNull(j.getSolverLayout());
+            double[] b = new double[5];
+            b[column(CustomEquationType.TARGET, 0)] = 1;
+            b[column(CustomEquationType.TARGET, 1)] = 2;
+            b[column(CustomEquationType.LAW, 0)] = 3;
+            b[column(CustomEquationType.SUM, 0)] = 4;
+            b[column(CustomEquationType.SUM, 1)] = 5;
+            double[] x = b.clone();
+            j.solveTransposed(x);
+            // see testSolutionOfCustomSystem
+            assertEquals(10. / 9, x[row(CustomVariableType.Z, 0)], TOLERANCE);
+            assertEquals(5. / 9, x[row(CustomVariableType.Y, 0)], TOLERANCE);
+            assertEquals(17. / 9, x[row(CustomVariableType.Y, 1)], TOLERANCE);
+
+            var law = equationSystem.getEquation(0, CustomEquationType.LAW).orElseThrow();
+            law.getTerms().stream().filter(t -> t.getVariables().get(0).getType() == CustomVariableType.Z).findFirst().orElseThrow().setActive(false);
+            x = b.clone();
+            j.solveTransposed(x);
+            assertNull(j.getSolverLayout());
+            // see testPairedEntryDeactivatedByTerm
+            assertEquals(5, x[row(CustomVariableType.Y, 0)], 1e-10);
+            assertEquals(-7, x[row(CustomVariableType.Y, 1)], 1e-10);
+            assertEquals(10, x[row(CustomVariableType.Z, 0)], 1e-10);
+            JacobianLayoutInvariants.check(j, TOLERANCE);
+        }
+    }
+
+    /**
      * Singular systems are still reported by the LU decomposition: two proportional equations.
      */
     @ParameterizedTest

@@ -28,6 +28,14 @@ import static com.powsybl.openloadflow.util.Markers.PERFORMANCE_MARKER;
  * {@link #solveTransposed} go through an LU decomposition, which exists only for a square system.
  * On any other shape they throw.
  *
+ * <p>The equations keep a single matrix element index per derivative, set by the last Jacobian matrix that built the
+ * structure: an element index of the model matrix when it is filled directly (natural pairing disabled, or a model
+ * pairing that declares the identity), an entry number otherwise. Several Jacobian matrices can share an equation system
+ * only if they produce the same kind of indexes: either all record entries (natural pairing, with a model pairing that
+ * does not declare the identity), whatever their matrix factories, or all fill the model matrix directly with the same
+ * matrix factory class. Otherwise they corrupt each other's value updates (e.g. one with and one without natural
+ * pairing on a system whose model pairing does not declare the identity).</p>
+ *
  * @author Geoffroy Jamgotchian {@literal <geoffroy.jamgotchian at rte-france.com>}
  */
 public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Quantity>
@@ -53,7 +61,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     /**
      * Element index in {@link #matrix} of each Jacobian entry recorded by {@link #initDer()}, null while
-     * {@link #matrix} is not built.
+     * {@link #matrix} is not built or if it has been filled directly (natural pairing disabled or identity pairing).
      */
     private int[] modelElementIndexes;
 
@@ -190,8 +198,21 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
         // derivatives are first recorded as entries: the equations keep the entry number as their matrix element index,
         // and each entry is then mapped to its element in the model matrix and, if any, in the solver matrix of the
-        // layout (see JacobianSolverLayout)
-        JacobianEntries entries = new JacobianEntries(columnCount, Math.max(estimatedNonZeroValueCount, lastEntryCount));
+        // layout (see JacobianSolverLayout). If no layout can result (natural pairing disabled, or a model pairing that
+        // guarantees the identity), the model matrix is filled directly instead, and the equations keep its element
+        // indexes: no extra cost
+        EquationVariablePairing<V, E> pairing = equationSystem.getVariablePairing();
+        boolean direct = !naturalPairing || pairing != null && pairing.isIdentity(equationSystem.getIndex());
+        JacobianEntries entries;
+        if (direct) {
+            entries = null;
+            layout = null;
+            modelElementIndexes = null;
+            this.entries = null;
+            matrix = matrixFactory.create(rowCount, columnCount, estimatedNonZeroValueCount);
+        } else {
+            entries = new JacobianEntries(columnCount, Math.max(estimatedNonZeroValueCount, lastEntryCount));
+        }
 
         SingleEquation<V, E> eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
         EquationArray<V, E> eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
@@ -199,22 +220,28 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         while (eq != null || eqArray != null) {
             while (eq != null && index == eq.getColumn()) { // Compute derivatives of all SingleEquations until next EquationArray
                 final int column = index;
-                eq.derWithActivity((variable, value, hasActiveTerm, matrixElementIndex) ->
-                        entries.add(variable.getRow(), column, value, hasActiveTerm));
+                eq.derWithActivity((variable, value, hasActiveTerm, matrixElementIndex) -> direct
+                        ? matrix.addAndGetIndex(variable.getRow(), column, value)
+                        : entries.add(variable.getRow(), column, value, hasActiveTerm));
                 index++;
                 eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
             }
             while (eqArray != null && index == eqArray.getFirstColumn()) { // Compute derivatives of next EquationArrays
-                eqArray.derWithActivity((column, row, value, hasActiveTerm, matrixElementIndex) ->
-                        entries.add(row, column, value, hasActiveTerm));
+                eqArray.derWithActivity((column, row, value, hasActiveTerm, matrixElementIndex) -> direct
+                        ? matrix.addAndGetIndex(row, column, value)
+                        : entries.add(row, column, value, hasActiveTerm));
                 index += eqArray.getLength();
                 eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
             }
         }
 
+        if (direct) {
+            LOGGER.debug(PERFORMANCE_MARKER, "Jacobian matrix built in {} us", stopwatch.elapsed(TimeUnit.MICROSECONDS));
+            return;
+        }
         lastEntryCount = entries.getCount();
 
-        layout = naturalPairing ? JacobianSolverLayout.create(equationSystem, entries, matrixFactory) : null;
+        layout = JacobianSolverLayout.create(equationSystem, entries, matrixFactory);
         if (layout == null) {
             // the LU decomposition is done on the model matrix
             buildModelMatrix(entries);
@@ -250,9 +277,13 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         this.entries = null;
     }
 
+    /**
+     * @param entry the matrix element index kept by the equations: an entry number, or an element index of the model
+     *              matrix if it has been filled directly (no entry recorded)
+     */
     private void updateEntry(int entry, double value) {
         if (matrix != null) {
-            matrix.addAtIndex(modelElementIndexes[entry], value);
+            matrix.addAtIndex(modelElementIndexes != null ? modelElementIndexes[entry] : entry, value);
         } else {
             entries.setValue(entry, value);
         }

@@ -318,6 +318,32 @@ class JacobianPairingTest {
     }
 
     @Test
+    void testValues() {
+        // column 0: entries at rows 1 and 0 (unsorted), and a duplicated entry at row 1 that adds up (equation arrays)
+        // column 1: one entry at row 4
+        JacobianEntries entries = new JacobianEntries(2, 4);
+        entries.add(1, 0, 0.5, true);
+        entries.add(0, 0, -2, true);
+        entries.add(1, 0, 0.25, true);
+        entries.add(4, 1, 3, true);
+        var pairing = new JacobianPairing<AcVariableType, AcEquationType>(List.of(BUS_TARGET_P, SHUNT_TARGET_B), new int[] {0, 0},
+                ROW_TYPES, ROW_NUMS, new int[] {0, 2, 3}, new int[] {0, 1, 4}, entries);
+        pairing.compute(context -> {
+            assertEquals(0.75, context.getValue(0, 1), 0);
+            assertEquals(-2, context.getValue(0, 0), 0);
+            assertEquals(3, context.getValue(1, 4), 0);
+            assertEquals(0, context.getValue(1, 0), 0); // no entry
+            assertEquals(0, context.getValue(-1, 0), 0); // invalid column or row
+            assertEquals(0, context.getValue(0, -1), 0);
+            assertEquals(0, context.getValue(2, 0), 0);
+            assertEquals(0, context.getValue(0, 5), 0);
+        });
+        // without entries, values are not available
+        var pairingWithoutValues = createPairing(List.of(BUS_TARGET_V), new int[] {0}, new int[][] {{0}});
+        assertThrows(IllegalStateException.class, () -> pairingWithoutValues.getValue(0, 0));
+    }
+
+    @Test
     void testEmptyStructure() {
         var pairing = new JacobianPairing<AcVariableType, AcEquationType>(List.of(), new int[0], List.of(), new int[0], new int[] {0}, new int[0]);
         pairing.compute(context -> {

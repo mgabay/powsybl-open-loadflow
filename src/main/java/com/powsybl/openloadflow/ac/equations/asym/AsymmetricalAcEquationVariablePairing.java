@@ -27,13 +27,15 @@ import java.util.Objects;
  * the circle: unlike the power balances of the positive sequence, which depend only on angle differences, no fixed
  * scalar orientation inside the block is right in every state.
  * <p>
- * The orientation is fixed: it is the dominant one at the initial state of every asymmetrical load flow (sequence
- * angles 0) on inductive networks, where {@code dIx/dV = G cos(phi) - B sin(phi)} is small, or exactly zero without
- * resistance, and it is the analog of the positive sequence pairs (active part with the angle, reactive part with the
- * magnitude). It can be wrong after a structure change at a state where the sequence angles have rotated by about 90
- * degrees, which the pivoting of the solver repairs. A rule on the derivative values (the orientation with the larger
- * product of the diagonal entries of the 2x2 block, which is scale invariant) would follow the rotation, but needs
- * the Jacobian values in the pairing context.
+ * By default, the orientation is fixed: it is the dominant one at the initial state of every asymmetrical load flow
+ * (sequence angles 0) on inductive networks, where {@code dIx/dV = G cos(phi) - B sin(phi)} is small, or exactly zero
+ * without resistance, and it is the analog of the positive sequence pairs (active part with the angle, reactive part
+ * with the magnitude). It can be wrong after a structure change at a state where the sequence angles have rotated by
+ * about 90 degrees, which the pivoting of the solver repairs. Optionally, the orientation is chosen from the current
+ * Jacobian values at each pairing computation: {@code (Ix, V), (Iy, phi)} if
+ * {@code |dIx/dV dIy/dphi| > |dIx/dphi dIy/dV|}, else the default one. This compares the two diagonals of the 2x2
+ * block by the product of their entries, which does not depend on the scaling of the equations and variables, and
+ * follows the rotation.
  * <p>
  * Once every item of a bus is paired, the solver layout, which orders the pairs by variable, gives the six items of
  * the bus (three sequences) consecutive positions.
@@ -70,12 +72,17 @@ class AsymmetricalAcEquationVariablePairing implements EquationVariablePairing<A
 
     private final EquationVariablePairing<AcVariableType, AcEquationType> positiveSequencePairing;
 
+    private final boolean valueBased;
+
     /**
      * @param positiveSequencePairing the pairing of the balanced AC equations, applied first (it does not involve the
      *                                zero and negative sequence equations and variables)
+     * @param valueBased true to orient the sequence pairs from the Jacobian values, false for the fixed orientation
      */
-    AsymmetricalAcEquationVariablePairing(EquationVariablePairing<AcVariableType, AcEquationType> positiveSequencePairing) {
+    AsymmetricalAcEquationVariablePairing(EquationVariablePairing<AcVariableType, AcEquationType> positiveSequencePairing,
+                                          boolean valueBased) {
         this.positiveSequencePairing = Objects.requireNonNull(positiveSequencePairing);
+        this.valueBased = valueBased;
     }
 
     @Override
@@ -83,10 +90,29 @@ class AsymmetricalAcEquationVariablePairing implements EquationVariablePairing<A
         positiveSequencePairing.pair(context);
         for (Sequence sequence : Sequence.values()) {
             for (int busNum : context.getEquationElementNums(sequence.ix)) {
-                // fixed orientation, see the class documentation
-                context.pair(sequence.ix, busNum, sequence.phi, busNum);
-                context.pair(sequence.iy, busNum, sequence.v, busNum);
+                int ixColumn = context.getColumn(sequence.ix, busNum);
+                int iyColumn = context.getColumn(sequence.iy, busNum);
+                int vRow = context.getRow(sequence.v, busNum);
+                int phiRow = context.getRow(sequence.phi, busNum);
+                if (valueBased && isIxWithMagnitudeDominant(context, ixColumn, iyColumn, vRow, phiRow)) {
+                    context.pair(ixColumn, vRow);
+                    context.pair(iyColumn, phiRow);
+                } else {
+                    context.pair(ixColumn, phiRow);
+                    context.pair(iyColumn, vRow);
+                }
             }
         }
+    }
+
+    /**
+     * @return true if the diagonal (Ix, V), (Iy, phi) of the 2x2 block dominates the other one by the product of its
+     * entries (a tie keeps the default orientation, e.g. for an incomplete block, whose missing entries are 0 and
+     * whose pairs are rejected anyway)
+     */
+    private static boolean isIxWithMagnitudeDominant(Context<AcVariableType, AcEquationType> context, int ixColumn, int iyColumn,
+                                                     int vRow, int phiRow) {
+        return Math.abs(context.getValue(ixColumn, vRow) * context.getValue(iyColumn, phiRow))
+                > Math.abs(context.getValue(ixColumn, phiRow) * context.getValue(iyColumn, vRow));
     }
 }

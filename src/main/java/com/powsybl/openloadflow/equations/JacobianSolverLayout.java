@@ -210,7 +210,7 @@ final class JacobianSolverLayout {
         // structure of the pairing: rows of the entries with an active term, sorted and unique in each column
         int[] columnStart = entries.getColumnStart();
         if (entries.hasSortedRows() && entries.isAllActive()) {
-            return new JacobianPairing<>(columnTypes, columnElementNums, rowTypes, rowElementNums, columnStart, entries.getRows());
+            return new JacobianPairing<>(columnTypes, columnElementNums, rowTypes, rowElementNums, columnStart, entries.getRows(), entries);
         }
         int[] structureColumnStart = new int[n + 1];
         int[] structureRows = new int[entries.getCount()];
@@ -228,7 +228,7 @@ final class JacobianSolverLayout {
         }
         structureColumnStart[n] = count;
         return new JacobianPairing<>(columnTypes, columnElementNums, rowTypes, rowElementNums, structureColumnStart,
-                Arrays.copyOf(structureRows, count));
+                Arrays.copyOf(structureRows, count), entries);
     }
 
     /**

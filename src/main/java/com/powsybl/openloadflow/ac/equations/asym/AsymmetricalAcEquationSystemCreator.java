@@ -32,7 +32,7 @@ public class AsymmetricalAcEquationSystemCreator extends AcEquationSystemCreator
 
     @Override
     protected EquationVariablePairing<AcVariableType, AcEquationType> createVariablePairing() {
-        return new AsymmetricalAcEquationVariablePairing(super.createVariablePairing());
+        return new AsymmetricalAcEquationVariablePairing(super.createVariablePairing(), creationParameters.isValueBasedSequencePairing());
     }
 
     @Override

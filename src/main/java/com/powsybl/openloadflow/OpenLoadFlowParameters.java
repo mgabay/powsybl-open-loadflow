@@ -281,6 +281,10 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
 
     public static final JacobianNaturalPairingMode JACOBIAN_NATURAL_PAIRING_DEFAULT_VALUE = JacobianNaturalPairingMode.AUTO;
 
+    public static final String ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME = "asymmetricalValueBasedSequencePairing";
+
+    public static final boolean ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_DEFAULT_VALUE = false;
+
     public static final String REFERENCE_BUS_SELECTION_MODE_PARAM_NAME = "referenceBusSelectionMode";
 
     public static final String WRITE_REFERENCE_TERMINALS_PARAM_NAME = "writeReferenceTerminals";
@@ -581,6 +585,9 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         new Parameter(JACOBIAN_NATURAL_PAIRING_PARAM_NAME, ParameterType.STRING,
             "Give the linear solver the Jacobian with each equation paired on the diagonal with the variable it naturally determines",
             JACOBIAN_NATURAL_PAIRING_DEFAULT_VALUE.name(), getEnumPossibleValues(JacobianNaturalPairingMode.class), ParameterScope.TECHNICAL, SOLVER_CATEGORY_KEY),
+        new Parameter(ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME, ParameterType.BOOLEAN,
+            "Orient the natural pairs of the sequence current balances of the asymmetrical load flow from the Jacobian values",
+            ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_DEFAULT_VALUE, ParameterScope.TECHNICAL, SOLVER_CATEGORY_KEY),
         new Parameter(MAX_NEWTON_KRYLOV_ITERATIONS_PARAM_NAME, ParameterType.INTEGER,
             "Newton-Krylov max number of iterations",
             NewtonKrylovParameters.DEFAULT_MAX_ITERATIONS, ParameterScope.FUNCTIONAL, NEWTON_KRYLOV_CATEGORY_KEY),
@@ -901,6 +908,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
     private String networkCacheScope = NETWORK_CACHE_SCOPE_DEFAULT_VALUE;
 
     private JacobianNaturalPairingMode jacobianNaturalPairing = JACOBIAN_NATURAL_PAIRING_DEFAULT_VALUE;
+
+    private boolean asymmetricalValueBasedSequencePairing = ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_DEFAULT_VALUE;
 
     public static double checkParameterValue(double parameterValue, boolean condition, String parameterName) {
         if (!condition) {
@@ -1765,6 +1774,15 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         return this;
     }
 
+    public boolean isAsymmetricalValueBasedSequencePairing() {
+        return asymmetricalValueBasedSequencePairing;
+    }
+
+    public OpenLoadFlowParameters setAsymmetricalValueBasedSequencePairing(boolean asymmetricalValueBasedSequencePairing) {
+        this.asymmetricalValueBasedSequencePairing = asymmetricalValueBasedSequencePairing;
+        return this;
+    }
+
     public static OpenLoadFlowParameters load() {
         return load(PlatformConfig.defaultConfig());
     }
@@ -1910,6 +1928,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         config.getOptionalIntProperty(NETWORK_VARIANT_POOL_SIZE_PARAM_NAME).ifPresent(this::setNetworkVariantPoolSize);
         config.getOptionalStringProperty(NETWORK_CACHE_SCOPE_PARAM_NAME).ifPresent(this::setNetworkCacheScope);
         config.getOptionalEnumProperty(JACOBIAN_NATURAL_PAIRING_PARAM_NAME, JacobianNaturalPairingMode.class).ifPresent(this::setJacobianNaturalPairing);
+        config.getOptionalBooleanProperty(ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME).ifPresent(this::setAsymmetricalValueBasedSequencePairing);
     }
 
     public OpenLoadFlowParameters update(Map<String, String> properties) {
@@ -2094,11 +2113,13 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         }
         Optional.ofNullable(properties.get(JACOBIAN_NATURAL_PAIRING_PARAM_NAME))
                 .ifPresent(prop -> this.setJacobianNaturalPairing(JacobianNaturalPairingMode.valueOf(prop)));
+        Optional.ofNullable(properties.get(ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME))
+                .ifPresent(prop -> this.setAsymmetricalValueBasedSequencePairing(Boolean.parseBoolean(prop)));
         return this;
     }
 
     public Map<String, Object> toMap() {
-        Map<String, Object> map = LinkedHashMap.newLinkedHashMap(83);
+        Map<String, Object> map = LinkedHashMap.newLinkedHashMap(84);
         map.put(SLACK_BUS_SELECTION_MODE_PARAM_NAME, slackBusSelectionMode);
         map.put(SLACK_BUSES_IDS_PARAM_NAME, slackBusesIds);
         map.put(SLACK_DISTRIBUTION_FAILURE_BEHAVIOR_PARAM_NAME, slackDistributionFailureBehavior);
@@ -2184,6 +2205,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         map.put(NETWORK_VARIANT_POOL_SIZE_PARAM_NAME, networkVariantPoolSize);
         map.put(NETWORK_CACHE_SCOPE_PARAM_NAME, networkCacheScope);
         map.put(JACOBIAN_NATURAL_PAIRING_PARAM_NAME, jacobianNaturalPairing);
+        map.put(ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME, asymmetricalValueBasedSequencePairing);
         return map;
     }
 
@@ -2394,7 +2416,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
 
         var networkParameters = getNetworkParameters(parameters, parametersExt, slackBusSelector, connectivityFactory, breakers);
 
-        var equationSystemCreationParameters = new AcEquationSystemCreationParameters(forceA1Var);
+        var equationSystemCreationParameters = new AcEquationSystemCreationParameters(forceA1Var)
+                .setValueBasedSequencePairing(parametersExt.isAsymmetricalValueBasedSequencePairing());
 
         VoltageInitializer voltageInitializer = getExtendedVoltageInitializer(parameters, parametersExt, networkParameters, matrixFactory);
 
@@ -2636,7 +2659,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 extension1.isAllowNonLinearShuntZeroSection() == extension2.isAllowNonLinearShuntZeroSection() &&
                 extension1.getNetworkVariantPoolSize() == extension2.getNetworkVariantPoolSize() &&
                 Objects.equals(extension1.getNetworkCacheScope(), extension2.getNetworkCacheScope()) &&
-                extension1.getJacobianNaturalPairing() == extension2.getJacobianNaturalPairing();
+                extension1.getJacobianNaturalPairing() == extension2.getJacobianNaturalPairing() &&
+                extension1.isAsymmetricalValueBasedSequencePairing() == extension2.isAsymmetricalValueBasedSequencePairing();
     }
 
     public static OpenLoadFlowParameters clone(OpenLoadFlowParameters extension) {
@@ -2725,7 +2749,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 .setAllowNonLinearShuntZeroSection(extension.isAllowNonLinearShuntZeroSection())
                 .setNetworkVariantPoolSize(extension.getNetworkVariantPoolSize())
                 .setNetworkCacheScope(extension.getNetworkCacheScope())
-                .setJacobianNaturalPairing(extension.getJacobianNaturalPairing());
+                .setJacobianNaturalPairing(extension.getJacobianNaturalPairing())
+                .setAsymmetricalValueBasedSequencePairing(extension.isAsymmetricalValueBasedSequencePairing());
     }
 
     public static LoadFlowParameters clone(LoadFlowParameters parameters) {

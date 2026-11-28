@@ -62,6 +62,17 @@ final class JacobianSolverLayout {
      */
     private final int[] solverElementIndexes;
 
+    /**
+     * Model columns whose solver position differs from their number, if the row permutation is the identity (null
+     * otherwise). With a full pairing and a model numbering that already pairs most items (e.g. DC systems, where only
+     * zero impedance tree pairs and reference to slack paths move), right-hand sides are permuted in place on these
+     * positions only.
+     */
+    private final int[] displacedColumns;
+
+    /**
+     * Buffer of the permutations: n-sized with a row permutation, else sized as {@link #displacedColumns}.
+     */
     private final double[] buffer;
 
     private final int pairCount;
@@ -80,7 +91,30 @@ final class JacobianSolverLayout {
         this.rowPositions = rowPositions;
         this.solverMatrix = solverMatrix;
         this.solverElementIndexes = solverElementIndexes;
-        buffer = new double[columnPositions.length];
+        if (rowPositions == null) {
+            displacedColumns = findDisplaced(columnPositions);
+            buffer = new double[displacedColumns.length];
+        } else {
+            displacedColumns = null;
+            buffer = new double[columnPositions.length];
+        }
+    }
+
+    private static int[] findDisplaced(int[] positions) {
+        int count = 0;
+        for (int i = 0; i < positions.length; i++) {
+            if (positions[i] != i) {
+                count++;
+            }
+        }
+        int[] displaced = new int[count];
+        int j = 0;
+        for (int i = 0; i < positions.length; i++) {
+            if (positions[i] != i) {
+                displaced[j++] = i;
+            }
+        }
+        return displaced;
     }
 
     /**
@@ -302,12 +336,33 @@ final class JacobianSolverLayout {
     }
 
     private static void gather(double[] buffer, int[] positions, double[] b) {
-        if (positions == null) {
-            System.arraycopy(buffer, 0, b, 0, b.length);
-        } else {
-            for (int i = 0; i < b.length; i++) {
-                b[i] = buffer[positions[i]];
-            }
+        for (int i = 0; i < b.length; i++) {
+            b[i] = buffer[positions[i]];
+        }
+    }
+
+    /**
+     * Scatter the displaced columns in place: {@code b[columnPositions[c]] = b[c]}. A permutation maps its displaced
+     * items onto displaced items, so every value is read (into the buffer) before its position is overwritten.
+     */
+    private void scatterDisplaced(double[] b) {
+        for (int k = 0; k < displacedColumns.length; k++) {
+            buffer[k] = b[displacedColumns[k]];
+        }
+        for (int k = 0; k < displacedColumns.length; k++) {
+            b[columnPositions[displacedColumns[k]]] = buffer[k];
+        }
+    }
+
+    /**
+     * Gather the displaced columns in place: {@code b[c] = b[columnPositions[c]]}.
+     */
+    private void gatherDisplaced(double[] b) {
+        for (int k = 0; k < displacedColumns.length; k++) {
+            buffer[k] = b[columnPositions[displacedColumns[k]]];
+        }
+        for (int k = 0; k < displacedColumns.length; k++) {
+            b[displacedColumns[k]] = buffer[k];
         }
     }
 
@@ -325,9 +380,14 @@ final class JacobianSolverLayout {
      */
     void solveTransposed(LUDecomposition lu, double[] b) {
         checkSize(b.length);
-        scatter(b, columnPositions, buffer);
-        lu.solveTransposed(buffer);
-        gather(buffer, rowPositions, b);
+        if (rowPositions == null) {
+            scatterDisplaced(b);
+            lu.solveTransposed(b);
+        } else {
+            scatter(b, columnPositions, buffer);
+            lu.solveTransposed(buffer);
+            gather(buffer, rowPositions, b);
+        }
     }
 
     /**
@@ -336,23 +396,28 @@ final class JacobianSolverLayout {
     void solve(LUDecomposition lu, double[] b) {
         checkSize(b.length);
         if (rowPositions == null) {
-            System.arraycopy(b, 0, buffer, 0, b.length);
+            lu.solve(b);
+            gatherDisplaced(b);
         } else {
             scatter(b, rowPositions, buffer);
+            lu.solve(buffer);
+            gather(buffer, columnPositions, b);
         }
-        lu.solve(buffer);
-        gather(buffer, columnPositions, b);
     }
 
     /**
      * Solve {@code A^T X = B} in place, for each column of B. Columns are permuted in place, one at a time, through
-     * an n-sized buffer: no copy of B, which can be large in sensitivity analysis.
+     * the buffer of the layout (n-sized, or sized as the displaced columns if the row permutation is the identity): no
+     * copy of B, which can be large in sensitivity analysis.
      */
     void solveTransposed(LUDecomposition lu, DenseMatrix b) {
         checkSize(b.getRowCount());
-        permuteRows(b, columnPositions, true);
-        lu.solveTransposed(b);
-        if (rowPositions != null) {
+        if (rowPositions == null) {
+            permuteDisplacedRows(b, true);
+            lu.solveTransposed(b);
+        } else {
+            permuteRows(b, columnPositions, true);
+            lu.solveTransposed(b);
             permuteRows(b, rowPositions, false);
         }
     }
@@ -362,11 +427,14 @@ final class JacobianSolverLayout {
      */
     void solve(LUDecomposition lu, DenseMatrix b) {
         checkSize(b.getRowCount());
-        if (rowPositions != null) {
+        if (rowPositions == null) {
+            lu.solve(b);
+            permuteDisplacedRows(b, false);
+        } else {
             permuteRows(b, rowPositions, true);
+            lu.solve(b);
+            permuteRows(b, columnPositions, false);
         }
-        lu.solve(b);
-        permuteRows(b, columnPositions, false);
     }
 
     /**
@@ -390,6 +458,23 @@ final class JacobianSolverLayout {
             }
             for (int i = 0; i < n; i++) {
                 b.set(i, j, buffer[i]);
+            }
+        }
+    }
+
+    /**
+     * Permute the displaced rows of each column of b in place, see {@link #scatterDisplaced} and
+     * {@link #gatherDisplaced}: only the displaced elements are read and written.
+     */
+    private void permuteDisplacedRows(DenseMatrix b, boolean scatter) {
+        for (int j = 0; j < b.getColumnCount(); j++) {
+            for (int k = 0; k < displacedColumns.length; k++) {
+                int c = displacedColumns[k];
+                buffer[k] = b.get(scatter ? c : columnPositions[c], j);
+            }
+            for (int k = 0; k < displacedColumns.length; k++) {
+                int c = displacedColumns[k];
+                b.set(scatter ? columnPositions[c] : c, j, buffer[k]);
             }
         }
     }

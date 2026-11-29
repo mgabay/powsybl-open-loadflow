@@ -26,6 +26,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Random;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -478,9 +479,10 @@ class BlockLuDecompositionTest {
                 lu.solve(new double[] {Double.NaN, 1});
                 assertEquals(2, countWarnings(appender));
             }
-            // refinement armed by a large multiplier (1e6, pivot 1e-6 on scaled entries of 1, not grouped into a 2x2
-            // block since the three columns have different couplings), logged at debug level
-            double eps = 1e-6;
+            // refinement armed by element growth (pivot 2e-3 on scaled entries of 1, still usable for the diagonal
+            // pairing, then a U entry of about 500: reciprocal pivot growth 2e-3; not grouped into a 2x2 block since the
+            // three columns have different couplings), logged at debug level
+            double eps = 2e-3;
             Matrix armed = new BlockLuMatrixFactory().create(3, 3, 7);
             armed.set(0, 0, eps);
             armed.set(1, 0, 1);
@@ -510,16 +512,16 @@ class BlockLuDecompositionTest {
     }
 
     @Test
-    void testDiagonalPairingWithZeroDiagonalValue() {
-        // structural diagonal present but a zero value at decomposition time (as in a reused reference structure):
-        // the 2x2 block of the two coupled columns pivots inside, without perturbation
+    void testNoDiagonalPairingWithZeroDiagonalValue() {
+        // structural diagonal present but a zero value at decomposition time (as in a reused reference structure): not
+        // paired on the diagonal, the weighted matching pairs on the values, without perturbation
         Matrix m = new BlockLuMatrixFactory().create(2, 2, 4);
         m.set(0, 0, 0);
         m.set(1, 0, 2);
         m.set(0, 1, 3);
         m.set(1, 1, 1);
         try (BlockLuDecomposition lu = (BlockLuDecomposition) m.decomposeLU()) {
-            assertTrue(lu.isDiagonalPairing());
+            assertFalse(lu.isDiagonalPairing());
             double[] x = {3, 3};
             lu.solve(x);
             assertArrayEquals(new double[] {1, 1}, x, 1e-15);
@@ -527,6 +529,115 @@ class BlockLuDecompositionTest {
             double[] y = {2, 4};
             lu.solveTransposed(y);
             assertArrayEquals(new double[] {1, 1}, y, 1e-15);
+        }
+    }
+
+    /**
+     * Matrices with a full structural diagonal holding explicit zeros or tiny values (as a Jacobian numbered by model,
+     * whose diagonal couples arbitrary equations and variables): the diagonal pairing would make them static pivots,
+     * perturbed at every factorization. The weighted matching pairs on the values instead: no perturbed pivot, accurate
+     * solves.
+     */
+    @Test
+    void testUnusableDiagonalIsPairedOnTheValues() {
+        Random random = new Random(11);
+        int diagonalPairings = 0;
+        int tests = 60;
+        for (int test = 0; test < tests; test++) {
+            int n = 3 + random.nextInt(30);
+            // one test in three with the dominant entries on the diagonal: a usable diagonal
+            int[] permutation = test % 3 == 0 ? IntStream.range(0, n).toArray() : random.ints(0, n).distinct().limit(n).toArray();
+            double[][] a = new double[n][n];
+            for (int j = 0; j < n; j++) {
+                a[permutation[j]][j] = 4 + random.nextDouble();
+                int i = random.nextInt(n);
+                if (a[i][j] == 0) {
+                    a[i][j] = random.nextDouble() - 0.5;
+                }
+            }
+            Matrix m = new BlockLuMatrixFactory().create(n, n, 3 * n);
+            DenseMatrix dense = new DenseMatrix(n, n);
+            for (int j = 0; j < n; j++) {
+                for (int i = 0; i < n; i++) {
+                    // every diagonal entry present: explicit zeros, tiny values or the values of the matrix
+                    double value = i == j && a[i][j] == 0 && random.nextBoolean() ? 1e-9 * a[permutation[j]][j] : a[i][j];
+                    a[i][j] = value;
+                    if (value != 0 || i == j) {
+                        m.set(i, j, value);
+                        dense.set(i, j, value);
+                    }
+                }
+            }
+            // relative threshold of the adapter (KLU default pivot tolerance), the dominant entry being the column maximum
+            boolean unusable = false;
+            for (int j = 0; j < n; j++) {
+                unusable |= Math.abs(a[j][j]) <= 1e-3 * a[permutation[j]][j];
+            }
+            if (!unusable) {
+                diagonalPairings++;
+            }
+            try (BlockLuDecomposition lu = (BlockLuDecomposition) m.decomposeLU();
+                 LUDecomposition denseLu = dense.decomposeLU()) {
+                assertEquals(!unusable, lu.isDiagonalPairing(), "test " + test);
+                assertEquals(0, lu.getFactorization().report().perturbedPivots(), "test " + test);
+                double[] b = random.doubles(n, -1, 1).toArray();
+                double[] x = b.clone();
+                double[] expected = b.clone();
+                lu.solve(x);
+                denseLu.solve(expected);
+                assertClose(expected, x);
+            }
+        }
+        // both outcomes exercised
+        assertTrue(diagonalPairings > 0 && diagonalPairings < tests, "diagonal pairings " + diagonalPairings);
+    }
+
+    /**
+     * Threshold of the diagonal check, relative to the largest entry of the column (1e-3, the KLU default pivot
+     * tolerance), and duplicate diagonal entries, summed before the check.
+     */
+    @Test
+    void testUsableDiagonalThresholdAndDuplicates() {
+        assertDiagonalPairing(true, 2e-3);
+        assertDiagonalPairing(false, 5e-4);
+        assertDiagonalPairing(false, 0);
+        assertDiagonalPairing(true, -2e-3);
+        // duplicate diagonal entries (not consecutive, so not merged by the matrix): 1 + 1 usable, 1 - 1 cancels
+        assertDuplicateDiagonalPairing(true, 1);
+        assertDuplicateDiagonalPairing(false, -1);
+    }
+
+    /** Matrix [[d, 1], [1, 4]]: diagonal pairing expected or not, solution against the dense LU. */
+    private static void assertDiagonalPairing(boolean expected, double d) {
+        Matrix m = new BlockLuMatrixFactory().create(2, 2, 4);
+        m.set(0, 0, d);
+        m.set(1, 0, 1);
+        m.set(0, 1, 1);
+        m.set(1, 1, 4);
+        assertSolvesAsDense(expected, m, new double[][] {{d, 1}, {1, 4}}, "d = " + d);
+    }
+
+    /** Matrix [[1 + second, 1], [1, 4]] with the diagonal entry of column 0 given as two duplicates. */
+    private static void assertDuplicateDiagonalPairing(boolean expected, double second) {
+        Matrix m = new BlockLuMatrixFactory().create(2, 2, 5);
+        m.add(0, 0, 1);
+        m.add(1, 0, 1);
+        m.add(0, 0, second);
+        m.add(0, 1, 1);
+        m.add(1, 1, 4);
+        assertSolvesAsDense(expected, m, new double[][] {{1 + second, 1}, {1, 4}}, "second duplicate " + second);
+    }
+
+    private static void assertSolvesAsDense(boolean expectedDiagonalPairing, Matrix m, double[][] a, String message) {
+        try (BlockLuDecomposition lu = (BlockLuDecomposition) m.decomposeLU();
+             LUDecomposition denseLu = fill(a, new DenseMatrixFactory().create(2, 2, 0)).decomposeLU()) {
+            assertEquals(expectedDiagonalPairing, lu.isDiagonalPairing(), message);
+            assertEquals(0, lu.getFactorization().report().perturbedPivots(), message);
+            double[] x = {1, 2};
+            double[] expected = x.clone();
+            lu.solve(x);
+            denseLu.solve(expected);
+            assertClose(expected, x);
         }
     }
 }

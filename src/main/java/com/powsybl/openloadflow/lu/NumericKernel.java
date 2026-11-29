@@ -9,7 +9,9 @@ package com.powsybl.openloadflow.lu;
 
 /**
  * Numeric kernel of a kernel block size (decision D16 of the design): numeric factorization and triangular solves on
- * internally numbered vectors. Kernels work on primitive arrays only, so that another implementation (e.g. a SIMD or
+ * internally numbered vectors. Solves are composed of four triangular primitives, each on all blocks or on a set of
+ * blocks (sparse right-hand sides and selected outputs, decision D31). {@code U} is stored unnormalized (the rows of
+ * {@code D U}), so the diagonal blocks are applied inside the {@code D U} solves rather than by a separate primitive. Kernels work on primitive arrays only, so that another implementation (e.g. a SIMD or
  * native backend) could be added without touching the analysis or the API, and pass the same tests.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
@@ -30,12 +32,51 @@ interface NumericKernel {
     int factorize(Factors factors, EntryMap map, double[] values, double perturbationThreshold, boolean perturbation);
 
     /**
+     * Solves {@code L z = y} in place on a set of blocks (split solve primitive, decision D42 of the design).
+     *
+     * @param y the vector in slot numbering
+     * @param blocks the blocks to process, increasing, or null for all blocks; the blocks left out must hold zeros in
+     *               {@code y} and must not be reached by the others (any union of elimination tree paths ending at the
+     *               roots is closed in this sense)
+     * @param count the number of blocks of {@code blocks} (ignored if null)
+     */
+    void forwardL(Factors factors, double[] y, int[] blocks, int count);
+
+    /**
+     * Solves {@code (D U) z = y} in place on a set of blocks, processed in decreasing order: each block only reads the
+     * solution of blocks above it in the elimination tree, so a set closed towards the roots (union of tree paths)
+     * gives the exact values of a full solve on its blocks.
+     *
+     * @param blocks the blocks, increasing, or null for all blocks
+     * @param count the number of blocks of {@code blocks} (ignored if null)
+     */
+    void backwardDU(Factors factors, double[] y, int[] blocks, int count);
+
+    /**
+     * Solves {@code (D U)^T z = y} in place on a set of blocks, with the same conditions as
+     * {@link #forwardL(Factors, double[], int[], int)}.
+     */
+    void forwardDUT(Factors factors, double[] y, int[] blocks, int count);
+
+    /**
+     * Solves {@code L^T z = y} in place on a set of blocks, with the same conditions as
+     * {@link #backwardDU(Factors, double[], int[], int)}.
+     */
+    void backwardLT(Factors factors, double[] y, int[] blocks, int count);
+
+    /**
      * Solves {@code L (D U) y = y} in place, {@code y} in slot numbering.
      */
-    void solve(Factors factors, double[] y);
+    default void solve(Factors factors, double[] y) {
+        forwardL(factors, y, null, 0);
+        backwardDU(factors, y, null, 0);
+    }
 
     /**
      * Solves {@code (L (D U))^T y = y} in place, {@code y} in slot numbering.
      */
-    void solveTransposed(Factors factors, double[] y);
+    default void solveTransposed(Factors factors, double[] y) {
+        forwardDUT(factors, y, null, 0);
+        backwardLT(factors, y, null, 0);
+    }
 }

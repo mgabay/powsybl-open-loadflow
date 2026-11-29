@@ -22,6 +22,7 @@ public final class LuCounters {
     long perturbedFactorizations;
     long solves;
     long transposedSolves;
+    long sparseSolves;
     long solveNanos;
     long conditionEstimates;
     long refinedSolves;
@@ -64,6 +65,14 @@ public final class LuCounters {
     /** Returns the number of transposed solves (included in {@link #getSolves()}). */
     public long getTransposedSolves() {
         return transposedSolves;
+    }
+
+    /**
+     * Returns the number of sparse solves (one per right-hand side, included in {@link #getSolves()}), including those
+     * done as dense refined solves.
+     */
+    public long getSparseSolves() {
+        return sparseSolves;
     }
 
     /** Returns the number of condition estimates (singularity checks and calls of {@link LuFactorization#conditionEstimate(double[])}). */

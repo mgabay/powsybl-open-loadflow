@@ -21,17 +21,30 @@ package com.powsybl.openloadflow.lu;
 interface NumericKernel {
 
     /**
-     * Factorizes the values in {@code factors}, using its scale factors, and sets its indicators.
+     * Factorizes the values in {@code factors}, using its scale factors, and sets its indicators: the per-column ones
+     * of the processed block columns, and the global ones over the processed block columns.
      *
      * @param factors the numeric state, whose work vector is all zero on entry
      * @param map the entry map of the values
      * @param values caller values in entry order
      * @param perturbationThreshold scaled pivot magnitude below which a pivot is perturbed (or reported)
      * @param perturbation whether tiny pivots are perturbed rather than reported
+     * @param blocks the block columns to compute, increasing, or null for all (a partial factorization, decision D25:
+     *               the other block columns must hold the factors of their final values, and the set must be closed
+     *               towards the roots of the elimination tree, as a union of paths, so that every block column reads
+     *               up-to-date factors)
+     * @param count the number of block columns of {@code blocks} (ignored if null)
      * @return {@link Factors#OK}, {@link Factors#NON_FINITE} or {@link Factors#TINY_PIVOT}; on failure the work
      *         vector may be left non-zero and the factors are meaningless
      */
-    int factorize(Factors factors, EntryMap map, double[] values, double perturbationThreshold, boolean perturbation);
+    int factorize(Factors factors, EntryMap map, double[] values, double perturbationThreshold, boolean perturbation, int[] blocks, int count);
+
+    /**
+     * Recomputes the largest scaled magnitude of the strict lower blocks of block column {@code k} of {@code L}
+     * ({@link Factors#colMaxL}) from the stored factors and the current row scale factors, bitwise as the
+     * factorization computes it. A partial factorization calls it for the columns left out whose rows were rescaled.
+     */
+    void refreshMaxL(Factors factors, int k);
 
     /**
      * Solves {@code L z = y} in place on a set of blocks (split solve primitive, decision D42 of the design).

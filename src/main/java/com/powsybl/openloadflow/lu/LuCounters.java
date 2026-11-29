@@ -23,6 +23,12 @@ public final class LuCounters {
     long solves;
     long transposedSolves;
     long sparseSolves;
+    long referenceFactorizations;
+    long partialFactorizations;
+    long partialRequestedFullPerformed;
+    long partialChangedBlocks;
+    long partialPathBlocks;
+    long restores;
     long solveNanos;
     long conditionEstimates;
     long refinedSolves;
@@ -73,6 +79,39 @@ public final class LuCounters {
      */
     public long getSparseSolves() {
         return sparseSolves;
+    }
+
+    /** Returns the number of reference factorizations ({@link LuFactorization#factorizeReference}, also in {@link #getFactorizations()}). */
+    public long getReferenceFactorizations() {
+        return referenceFactorizations;
+    }
+
+    /** Returns the number of partial factorizations actually done partially (also in {@link #getFactorizations()}). */
+    public long getPartialFactorizations() {
+        return partialFactorizations;
+    }
+
+    /**
+     * Returns the number of partial factorizations requested but done as full ones (no reference for the map, too much
+     * work on the paths, perturbed pivots): expected about zero in a security analysis with a base-state reference.
+     */
+    public long getPartialRequestedFullPerformed() {
+        return partialRequestedFullPerformed;
+    }
+
+    /** Returns the total number of changed blocks over the partial factorizations. */
+    public long getPartialChangedBlocks() {
+        return partialChangedBlocks;
+    }
+
+    /** Returns the total number of recomputed block columns (path blocks) over the partial factorizations. */
+    public long getPartialPathBlocks() {
+        return partialPathBlocks;
+    }
+
+    /** Returns the number of returns to the reference ({@link LuFactorization#restoreReference()}). */
+    public long getRestores() {
+        return restores;
     }
 
     /** Returns the number of condition estimates (singularity checks and calls of {@link LuFactorization#conditionEstimate(double[])}). */

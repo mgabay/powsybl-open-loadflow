@@ -51,12 +51,11 @@ final class Symbolic {
     /**
      * Computes the symbolic factorization of a graph whose nodes are numbered in elimination order.
      */
-    Symbolic(BlockGraph graph) {
+    static Symbolic of(BlockGraph graph) {
         int nb = graph.nodeCount;
-        blockCount = nb;
         int[] identity = new int[nb];
         Arrays.setAll(identity, k -> k);
-        parent = EliminationTree.parents(graph, identity, identity);
+        int[] parent = EliminationTree.parents(graph, identity, identity);
         int[] head = new int[nb];
         int[] next = new int[nb];
         Arrays.fill(head, -1);
@@ -66,42 +65,69 @@ final class Symbolic {
                 head[parent[k]] = k;
             }
         }
-        int[][] columns = new int[nb][];
+        int[] lColStart = new int[nb + 1];
+        int[] lBlockRow = new int[Math.max(16, graph.adjacencySize())];
         int[] mark = new int[nb];
         Arrays.fill(mark, -1);
-        int[] buffer = new int[nb];
-        int total = 0;
+        int size = 0;
         for (int j = 0; j < nb; j++) {
-            int size = 0;
+            int start = size;
             mark[j] = j;
+            // own lower adjacency, then the patterns of the children (complete before j: children are numbered lower)
             for (int p = graph.adjStart[j]; p < graph.adjStart[j + 1]; p++) {
                 int i = graph.adjacency[p];
                 if (i > j && mark[i] != j) {
                     mark[i] = j;
-                    buffer[size++] = i;
+                    lBlockRow = append(lBlockRow, size++, i);
                 }
             }
             for (int c = head[j]; c != -1; c = next[c]) {
-                for (int i : columns[c]) {
+                for (int p = lColStart[c]; p < lColStart[c + 1]; p++) {
+                    int i = lBlockRow[p];
                     if (mark[i] != j) {
                         mark[i] = j;
-                        buffer[size++] = i;
+                        lBlockRow = append(lBlockRow, size++, i);
                     }
                 }
             }
-            columns[j] = Arrays.copyOf(buffer, size);
-            Arrays.sort(columns[j]);
-            total += size;
+            Arrays.sort(lBlockRow, start, size);
+            lColStart[j + 1] = size;
         }
-        lColStart = new int[nb + 1];
-        lBlockRow = new int[total];
-        int[] uCount = new int[nb + 1];
+        return new Symbolic(nb, parent, lColStart, Arrays.copyOf(lBlockRow, size));
+    }
+
+    private static int[] append(int[] array, int index, int value) {
+        int[] result = index < array.length ? array : Arrays.copyOf(array, 2 * array.length);
+        result[index] = value;
+        return result;
+    }
+
+    /**
+     * Builds the symbolic factorization from the strict lower pattern of the factor, already computed (by the
+     * ordering), blocks numbered in elimination order.
+     *
+     * @param lColStart start of each column, {@code blockCount + 1} values
+     * @param lBlockRow block rows of each column, sorted increasingly (kept, not copied)
+     */
+    static Symbolic ofColumns(int[] lColStart, int[] lBlockRow) {
+        int nb = lColStart.length - 1;
+        int[] parent = new int[nb];
         for (int j = 0; j < nb; j++) {
-            System.arraycopy(columns[j], 0, lBlockRow, lColStart[j], columns[j].length);
-            lColStart[j + 1] = lColStart[j] + columns[j].length;
-            for (int i : columns[j]) {
-                uCount[i + 1]++;
-            }
+            // the parent is the first block coupled with j when it is eliminated, the smallest row of its column
+            parent[j] = lColStart[j + 1] > lColStart[j] ? lBlockRow[lColStart[j]] : -1;
+        }
+        return new Symbolic(nb, parent, lColStart, lBlockRow);
+    }
+
+    private Symbolic(int nb, int[] parent, int[] lColStart, int[] lBlockRow) {
+        blockCount = nb;
+        this.parent = parent;
+        this.lColStart = lColStart;
+        this.lBlockRow = lBlockRow;
+        int total = lBlockRow.length;
+        int[] uCount = new int[nb + 1];
+        for (int q = 0; q < total; q++) {
+            uCount[lBlockRow[q] + 1]++;
         }
         for (int j = 0; j < nb; j++) {
             uCount[j + 1] += uCount[j];

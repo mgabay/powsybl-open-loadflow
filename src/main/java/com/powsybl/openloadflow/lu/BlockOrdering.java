@@ -22,8 +22,16 @@ interface BlockOrdering {
      * @param denseNodeCount number of dense nodes, eliminated after all other nodes before the final postorder
      * @param workCapReached whether the ordering gave up and used the natural order (dense nodes still after the
      *                       others, before the final postorder)
+     * @param filledColumnStart null, or the start of each column in {@code filledColumns} ({@code nodes + 1} values)
+     * @param filledColumns null, or, when the ordering computed it, the pattern of the factor in the returned order: for
+     *                      position {@code k}, the positions {@code > k} of the nodes coupled with node {@code order[k]}
+     *                      when it is eliminated (the strict lower pattern of column {@code k}), sorted increasingly
      */
-    record Result(int[] order, int denseNodeCount, boolean workCapReached) {
+    record Result(int[] order, int denseNodeCount, boolean workCapReached, int[] filledColumnStart, int[] filledColumns) {
+
+        Result(int[] order, int denseNodeCount, boolean workCapReached) {
+            this(order, denseNodeCount, workCapReached, null, null);
+        }
     }
 
     /**

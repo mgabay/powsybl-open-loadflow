@@ -135,14 +135,29 @@ public final class LuAnalysis {
                 rowOfSlot[slot] = -1;
             }
         }
-        symbolic = new Symbolic(kernelBlockGraph(pattern, firstBlockOfItem, weight, blocks.itemOfColumn));
+        if (ordering.filledColumns() != null && nb == itemCount) {
+            // one kernel block per item, in the order of the ordering: its factor pattern is the kernel one
+            symbolic = Symbolic.ofColumns(ordering.filledColumnStart(), ordering.filledColumns());
+        } else {
+            symbolic = Symbolic.of(kernelBlockGraph(pattern, itemGraph, firstBlockOfItem, weight, blocks.itemOfColumn));
+        }
         entryMap = new EntryMap(pattern, s, nb, slotOfColumn, slotOfRow, columnOfSlot);
     }
 
     /**
-     * Graph of the kernel blocks: the symmetrized pattern, plus edges between the blocks of each split item.
+     * Graph of the kernel blocks: the symmetrized pattern, plus edges between the blocks of each split item. Without
+     * split items, each item is one kernel block and the graph is the item graph renumbered.
      */
-    private BlockGraph kernelBlockGraph(CscPattern pattern, int[] firstBlockOfItem, int[] weight, int[] itemOfColumn) {
+    private BlockGraph kernelBlockGraph(CscPattern pattern, BlockGraph itemGraph, int[] firstBlockOfItem, int[] weight, int[] itemOfColumn) {
+        int[] ones = new int[blockCount];
+        Arrays.fill(ones, 1);
+        boolean split = false;
+        for (int w : weight) {
+            split |= w > 1;
+        }
+        if (!split) {
+            return itemGraph.relabel(firstBlockOfItem, ones);
+        }
         int[] blockOfRow = new int[n];
         int[] blockOfColumn = new int[n];
         for (int c = 0; c < n; c++) {
@@ -151,16 +166,7 @@ public final class LuAnalysis {
         for (int r = 0; r < n; r++) {
             blockOfRow[r] = slotOfRow[r] / s;
         }
-        int[] ones = new int[blockCount];
-        Arrays.fill(ones, 1);
         BlockGraph graph = BlockGraph.of(pattern, blockOfRow, blockOfColumn, ones);
-        boolean split = false;
-        for (int w : weight) {
-            split |= w > 1;
-        }
-        if (!split) {
-            return graph;
-        }
         // add a dense pattern between the blocks of each split item, through an auxiliary pattern
         CscMatrix.Builder builder = CscMatrix.builder(blockCount);
         int[] itemOfBlock = new int[blockCount];

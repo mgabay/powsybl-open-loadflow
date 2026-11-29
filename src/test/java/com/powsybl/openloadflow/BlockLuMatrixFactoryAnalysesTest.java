@@ -458,7 +458,7 @@ class BlockLuMatrixFactoryAnalysesTest {
     }
 
     /**
-     * Requirement R44.2 of the solver: the IEEE 14 sensitivity analysis after the loss of bus 4, with Jacobian structure
+     * The IEEE 14 sensitivity analysis after the loss of bus 4, with Jacobian structure
      * preservation, where KLU refactorizations reusing their pivots lost accuracy (largest error 4.7e-6 with the
      * released native library, on matrices of condition number about 2e2; 2.5e-13 with the refactorization guard).
      * The contingency is solved with the decomposition of the base case structure, updated with the identity rows of

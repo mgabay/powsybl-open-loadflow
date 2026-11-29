@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Reference factorization, partial refactorization and restore ({@link LuFactorization#factorizeReference},
- * {@link LuFactorization#factorizePartial}, {@link LuFactorization#restoreReference()}), requirements R7, R8 and R45:
+ * {@link LuFactorization#factorizePartial}, {@link LuFactorization#restoreReference()}):
  * a partial factorization is bitwise the full factorization with the same scale factors, the reference survives any
  * sequence, and every step is accurate.
  *
@@ -139,7 +139,7 @@ class PartialRefactorizationTest {
         return c;
     }
 
-    /** Solves both orientations and checks the backward error against the dense matrix (R41, double-double residual). */
+    /** Solves both orientations and checks the backward error against the dense matrix (1e-12, double-double residual). */
     private static void assertAccurate(LuFactorization f, double[][] dense, String context) {
         Random random = new Random(3);
         for (boolean transposed : new boolean[] {false, true}) {
@@ -261,7 +261,7 @@ class PartialRefactorizationTest {
 
     /**
      * A partial factorization replaced by a full one (too many changes) does not depend on the contingencies factorized
-     * before (decision 16), which rescaled their changed rows: it uses fresh scale factors.
+     * before, which rescaled their changed rows: it uses fresh scale factors.
      */
     @Test
     void fullInsteadOfPartialDoesNotDependOnPreviousContingencies() {
@@ -435,7 +435,7 @@ class PartialRefactorizationTest {
     @Test
     void sequencesInsideAContingencyKeepTheReference() {
         // contingency A, Newton iterations on it (full factorizations), contingency B, back to A: the results of a
-        // contingency do not depend on the ones before (R17), the reference is never altered
+        // contingency do not depend on the ones before, the reference is never altered
         Grid base = Grid.of(NETWORK, 2, new boolean[BUSES]);
         LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), LuOptions.DEFAULT);
         EntryMap map = a.entryMap();
@@ -905,7 +905,7 @@ class PartialRefactorizationTest {
     /**
      * The IEEE 14-bus Jacobian sequence of powsybl-math-native's RefactorizationAccuracyTest (after the loss of bus
      * 4, where KLU refactorizations collapse), with 50 random symmetric permutations: every step of the sequence,
-     * partial from the first matrix as reference, and full, solved to R41 (requirement R44.3).
+     * partial from the first matrix as reference, and full, solved to the accuracy target.
      */
     @Test
     void ieee14JacobianSequences() throws IOException {
@@ -1013,7 +1013,7 @@ class PartialRefactorizationTest {
 
     /**
      * A change set holding exactly the column of the changed entry is accepted when the entry lies above the diagonal
-     * blocks, in the row of an earlier block (found by the adversarial review of phase 1: the verification asked for
+     * blocks, in the row of an earlier block (found by an adversarial review: the verification asked for
      * the block of its row).
      */
     @Test

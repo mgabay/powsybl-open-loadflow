@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Arbitration of the singular verdicts of static factorizations with perturbed pivots by the threshold-pivoting
- * fallback (decision D57 of the design, requirements R46 and R47): a static pairing that no longer suits the values
+ * fallback: a static pairing that no longer suits the values
  * (exact zeros on its pivots) must not make a regular matrix reported singular, singular matrices stay reported
  * singular, and a map whose verdicts keep being overruled goes directly to the fallback.
  *
@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class SingularVerdictArbitrationTest {
 
-    private static final double R41 = 1e-12;
+    private static final double ACCURACY_TARGET = 1e-12;
 
     /** Options of the generic adapter of Open Load Flow (supervariables), and the defaults. */
     private static final LuOptions[] OPTIONS = {LuOptions.builder().supervariables(true).build(), LuOptions.DEFAULT};
@@ -109,14 +109,14 @@ class SingularVerdictArbitrationTest {
                         rescuedOrders.append(n).append(' ');
                     }
                     assertTrue(f.report().conditionEstimate() < 1e3, "order " + n + ": " + f.report().conditionEstimate());
-                    assertTrue(solveAndCheck(f, d, random, false) <= R41, "order " + n);
-                    assertTrue(solveAndCheck(f, d, random, true) <= R41, "order " + n);
+                    assertTrue(solveAndCheck(f, d, random, false) <= ACCURACY_TARGET, "order " + n);
+                    assertTrue(solveAndCheck(f, d, random, true) <= ACCURACY_TARGET, "order " + n);
                     assertFalse(f.accuracyTargetMissed());
                     assertEquals(0, f.counters().getDirectFallbacks());
                     // the next factorization tries the static path again
                     f.factorize(a.entryMap(), initial.values());
                     assertEquals(FactorizationReport.Kind.FULL, f.report().kind());
-                    assertTrue(solveAndCheck(f, pattern, random, false) <= R41, "order " + n);
+                    assertTrue(solveAndCheck(f, pattern, random, false) <= ACCURACY_TARGET, "order " + n);
                 }
             }
         }
@@ -130,7 +130,7 @@ class SingularVerdictArbitrationTest {
      * The Jacobian of the Open Load Flow test that found the defect (resource {@code luMappedIeee14Jacobian.txt}): an
      * IEEE 14 bus structure mapped onto a reference structure, paired by a weighted matching of earlier values, whose
      * current values put 8 exact zeros on static pivots. Without arbitration, the correction of the 8 perturbed pivots
-     * was reported singular; the matrix is regular (dense reference) and solved to R41.
+     * was reported singular; the matrix is regular (dense reference) and solved to the accuracy target.
      */
     @Test
     void mappedIeee14Jacobian() throws IOException {
@@ -170,7 +170,7 @@ class SingularVerdictArbitrationTest {
                     } else {
                         f.solve(x);
                     }
-                    assertTrue(Accuracy.backwardError(d, x, b, transposed) <= R41);
+                    assertTrue(Accuracy.backwardError(d, x, b, transposed) <= ACCURACY_TARGET);
                     // the solution of the regular matrix: forward error within 10 condcw eps (condition number 3.3)
                     assertTrue(Accuracy.forwardError(x, Accuracy.reference(d, b, transposed)) <= 1e-14);
                 }
@@ -232,7 +232,7 @@ class SingularVerdictArbitrationTest {
      * Random regular matrices: an analysis paired on a random permutation {@code P} whose entries dominate the values
      * given to the analysis, then values where the entries of {@code P} are exactly zero on a random subset of the
      * columns (at least one) and another permutation {@code Q} dominates every column (so that the matrix is regular and
-     * well conditioned: {@code A Q^T} is strictly diagonally dominant by columns). No singular verdict, and R41.
+     * well conditioned: {@code A Q^T} is strictly diagonally dominant by columns). No singular verdict, and the accuracy target is met.
      */
     @Test
     void randomRegularMatricesWithZeroedPivots() {
@@ -248,8 +248,8 @@ class SingularVerdictArbitrationTest {
             LuAnalysis a = LuAnalysis.analyze(a0.pattern(), BlockStructure.none(d.length), options, a0.values());
             try (LuFactorization f = a.newFactorization()) {
                 f.factorize(a.entryMap(), m.values());
-                assertTrue(solveAndCheck(f, d, random, false) <= R41, "trial " + trial);
-                assertTrue(solveAndCheck(f, d, random, true) <= R41, "trial " + trial);
+                assertTrue(solveAndCheck(f, d, random, false) <= ACCURACY_TARGET, "trial " + trial);
+                assertTrue(solveAndCheck(f, d, random, true) <= ACCURACY_TARGET, "trial " + trial);
                 assertFalse(f.accuracyTargetMissed(), "trial " + trial);
                 rescued += (int) f.counters().getRescuedSingularVerdicts();
                 perturbed += f.report().perturbedPivots() > 0 ? 1 : 0;
@@ -263,11 +263,11 @@ class SingularVerdictArbitrationTest {
     /**
      * The random cases of {@link #randomRegularMatricesWithZeroedPivots()} made singular, or near singular, by a rank-1
      * change of one dominant entry {@code (q_j, j)}: {@code det(A + t e_i e_j^T) = det(A) (1 + t (A^-1)_ji)} vanishes for
-     * {@code t = -1 / (A^-1)_ji}, taken {@code (1 + delta)} times (cases found missing by the numerical review of D57).
-     * Near singular ({@code delta = 1e-6}): regular and solved to R41. At {@code delta = 0}, rounding leaves about
+     * {@code t = -1 / (A^-1)_ji}, taken {@code (1 + delta)} times (cases found missing by a numerical review).
+     * Near singular ({@code delta = 1e-6}): regular and solved to the accuracy target. At {@code delta = 0}, rounding leaves about
      * half of the matrices exactly singular, the others with scaled condition numbers from 1e10 to beyond 1e19
      * (unscaled: 1e16 and more): each is reported singular, never overruled by the fallback, or regular with solves
-     * meeting R41 (280 of 300 are reported singular; the numerical review checked with exact determinants that the
+     * meeting the accuracy target (280 of 300 are reported singular; the numerical review checked with exact determinants that the
      * matrices reported regular are regular, with scaled condition numbers 2.3e10 to 1.2e12).
      */
     @Test
@@ -303,8 +303,8 @@ class SingularVerdictArbitrationTest {
                     if (delta == 0) {
                         try {
                             f.factorize(a.entryMap(), m.values());
-                            assertTrue(solveAndCheck(f, dd, random, false) <= R41, "trial " + trial);
-                            assertTrue(solveAndCheck(f, dd, random, true) <= R41, "trial " + trial);
+                            assertTrue(solveAndCheck(f, dd, random, false) <= ACCURACY_TARGET, "trial " + trial);
+                            assertTrue(solveAndCheck(f, dd, random, true) <= ACCURACY_TARGET, "trial " + trial);
                             assertFalse(f.accuracyTargetMissed(), "trial " + trial);
                         } catch (SingularMatrixException e) {
                             assertEquals(0, f.counters().getRescuedSingularVerdicts(), "trial " + trial);
@@ -312,8 +312,8 @@ class SingularVerdictArbitrationTest {
                         }
                     } else {
                         f.factorize(a.entryMap(), m.values());
-                        assertTrue(solveAndCheck(f, dd, random, false) <= R41, "trial " + trial);
-                        assertTrue(solveAndCheck(f, dd, random, true) <= R41, "trial " + trial);
+                        assertTrue(solveAndCheck(f, dd, random, false) <= ACCURACY_TARGET, "trial " + trial);
+                        assertTrue(solveAndCheck(f, dd, random, true) <= ACCURACY_TARGET, "trial " + trial);
                     }
                 }
             }
@@ -322,7 +322,7 @@ class SingularVerdictArbitrationTest {
     }
 
     /**
-     * Sticky rule (decision D57): after {@value LuFactorization#STICKY_RESCUES} consecutive rescued verdicts on one entry
+     * Sticky rule: after {@value LuFactorization#STICKY_RESCUES} consecutive rescued verdicts on one entry
      * map, its factorizations with perturbed pivots go directly to the fallback; without perturbed pivots they take the
      * static path again, which resets the count. Rescues of another map are counted separately, and the reference
      * factorization of a rescued matrix is factorized again by the restore and by partial factorizations.
@@ -365,8 +365,8 @@ class SingularVerdictArbitrationTest {
             assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
             assertTrue(f.report().perturbedPivots() > 0);
             assertTrue(f.report().conditionEstimate() < 1e3);
-            assertTrue(solveAndCheck(f, d, random, false) <= R41);
-            assertTrue(solveAndCheck(f, d, random, true) <= R41);
+            assertTrue(solveAndCheck(f, d, random, false) <= ACCURACY_TARGET);
+            assertTrue(solveAndCheck(f, d, random, true) <= ACCURACY_TARGET);
             // a singular matrix is still reported singular, directly by the fallback, and the map stays in direct mode
             SingularMatrixException e = assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), singular.values()));
             assertTrue(e.getMessage().contains("threshold pivoting") && e.getMessage().contains("skipped"), e.getMessage());
@@ -391,20 +391,20 @@ class SingularVerdictArbitrationTest {
             f.factorize(a.entryMap(), good.values());
             f.restoreReference();
             assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
-            assertTrue(solveAndCheck(f, d, random, true) <= R41);
+            assertTrue(solveAndCheck(f, d, random, true) <= ACCURACY_TARGET);
             assertEquals(5 + LuFactorization.STICKY_RESCUES, c.getRescuedSingularVerdicts());
             f.factorizePartial(a.entryMap(), bad.values(), null, 0);
             assertEquals(FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, f.report().kind());
             assertEquals(6 + LuFactorization.STICKY_RESCUES, c.getRescuedSingularVerdicts());
             assertEquals(3, c.getDirectFallbacks());
-            assertTrue(solveAndCheck(f, d, random, false) <= R41);
+            assertTrue(solveAndCheck(f, d, random, false) <= ACCURACY_TARGET);
         }
     }
 
     /**
-     * The rescued verdicts counted by the sticky rule (D57) are forgotten at the start of a contingency (restore of
+     * The rescued verdicts counted by the sticky rule are forgotten at the start of a contingency (restore of
      * the reference, partial factorization) and at a new reference: the factorizations of a contingency do not depend on the contingencies
-     * factorized before it (requirement R17).
+     * factorized before it.
      */
     @Test
     void rescuedVerdictsAreForgottenAtContingencyStarts() {
@@ -450,7 +450,7 @@ class SingularVerdictArbitrationTest {
             f.restoreReference();
             assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
             assertEquals(3, f.counters().getFallbacks());
-            assertTrue(solveAndCheck(f, d, new Random(5760), false) <= R41);
+            assertTrue(solveAndCheck(f, d, new Random(5760), false) <= ACCURACY_TARGET);
             f.factorizePartial(a.entryMap(), o.values(), null, 0);
             assertEquals(FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, f.report().kind());
             assertEquals(1, f.counters().getPartialRequestedFullPerformed());
@@ -481,7 +481,7 @@ class SingularVerdictArbitrationTest {
 
     /**
      * Regular matrix whose static condition estimate (4e8) the growth of its factors (5e7, from a small first pivot)
-     * makes unreliable ({@code eps x growth x estimate} about 4): the fallback decides, regular, and solves to R41.
+     * makes unreliable ({@code eps x growth x estimate} about 4): the fallback decides, regular, and solves to the accuracy target.
      */
     @Test
     void unreliableRegularStaticEstimateIsDecidedByTheFallback() {
@@ -500,8 +500,8 @@ class SingularVerdictArbitrationTest {
             assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
             assertTrue(f.report().conditionEstimate() > 1e8 && f.report().conditionEstimate() < 1e10, "estimate " + f.report().conditionEstimate());
             Random random = new Random(5761);
-            assertTrue(solveAndCheck(f, d, random, false) <= R41);
-            assertTrue(solveAndCheck(f, d, random, true) <= R41);
+            assertTrue(solveAndCheck(f, d, random, false) <= ACCURACY_TARGET);
+            assertTrue(solveAndCheck(f, d, random, true) <= ACCURACY_TARGET);
         }
     }
 
@@ -534,8 +534,8 @@ class SingularVerdictArbitrationTest {
         try (LuFactorization f = a.newFactorization()) {
             f.factorize(a.entryMap(), m.values());
             Random random = new Random(5763);
-            assertTrue(solveAndCheck(f, d, random, false) <= R41);
-            assertTrue(solveAndCheck(f, d, random, true) <= R41);
+            assertTrue(solveAndCheck(f, d, random, false) <= ACCURACY_TARGET);
+            assertTrue(solveAndCheck(f, d, random, true) <= ACCURACY_TARGET);
         }
     }
 }

@@ -64,7 +64,7 @@ class MapEntriesTest {
                     f.solve(x);
                     g.solve(y);
                 }
-                // requirement R41 (1e-12 on every solve), double-double residual on the dense matrix; the fresh analysis
+                // accuracy target (1e-12 on every solve), double-double residual on the dense matrix; the fresh analysis
                 // has the same accuracy, so both solutions agree to about cond * 1e-12 (the grids are well conditioned)
                 double berr = Accuracy.backwardError(dense, x, b, transposed);
                 assertTrue(berr <= 1e-12, context + " transposed " + transposed + " berr " + berr);

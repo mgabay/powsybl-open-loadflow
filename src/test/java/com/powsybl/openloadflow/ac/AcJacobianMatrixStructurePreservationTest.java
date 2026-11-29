@@ -200,7 +200,7 @@ class AcJacobianMatrixStructurePreservationTest {
     }
 
     /**
-     * Slot variables of the AC equations (C3): the reactive power distribution takes the slot of the voltage as the
+     * Slot variables of the AC equations: the reactive power distribution takes the slot of the voltage as the
      * reactive power balance and the voltage target do, the slack distribution the slot of the angle as the active
      * power balance does; the paired variable types used by the structure preservation itself are unchanged.
      */

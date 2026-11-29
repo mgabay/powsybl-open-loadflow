@@ -14,13 +14,13 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Refinement, singularity verdict and condition estimate (requirements R40-R47, synthetic set R44.5).
+ * Refinement, singularity verdict and condition estimate.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
 class AccuracyControlTest {
 
-    private static final double R41 = 1e-12;
+    private static final double ACCURACY_TARGET = 1e-12;
 
     /** Solves op(A) x = b for a random b and returns the double-double backward error. */
     private static double solveAndCheck(LuFactorization f, double[][] dense, Random random, boolean transposed) {
@@ -49,7 +49,7 @@ class AccuracyControlTest {
     @Test
     void lostAngleReferenceIsSingular() {
         // delta = 0: exactly singular in exact arithmetic, on AC (2x2 kernel and scalar kernel) and DC matrices,
-        // neighbor and far reference buses, many random grids: always reported singular (R46)
+        // neighbor and far reference buses, many random grids: always reported singular
         Random random = new Random(2026);
         int cases = 0;
         for (int trial = 0; trial < 40; trial++) {
@@ -105,7 +105,7 @@ class AccuracyControlTest {
     @Test
     void nearlyLostReferenceVerdicts() {
         // delta = 1e-12: condition numbers 1.5e13..1.6e14 (dense oracle) -> singular (tau_c = 1e12); delta = 1e-8:
-        // at most 1.4e10 -> regular, and the solves meet R41 (the tiny pivot is perturbed and corrected); AC and DC
+        // at most 1.4e10 -> regular, and the solves meet the accuracy target (the tiny pivot is perturbed and corrected); AC and DC
         Random random = new Random(11);
         for (double delta : new double[] {1e-12, 1e-8}) {
             for (int trial = 0; trial < 20; trial++) {
@@ -136,8 +136,8 @@ class AccuracyControlTest {
                 try (LuFactorization f = a.newFactorization()) {
                     f.factorize(a.entryMap(), m.values());
                     regular++;
-                    assertTrue(solveAndCheck(f, ac, random, false) <= R41, "delta " + delta + " trial " + trial);
-                    assertTrue(solveAndCheck(f, ac, random, true) <= R41, "delta " + delta + " trial " + trial);
+                    assertTrue(solveAndCheck(f, ac, random, false) <= ACCURACY_TARGET, "delta " + delta + " trial " + trial);
+                    assertTrue(solveAndCheck(f, ac, random, true) <= ACCURACY_TARGET, "delta " + delta + " trial " + trial);
                 } catch (SingularMatrixException e) {
                     singular++;
                 }
@@ -149,7 +149,7 @@ class AccuracyControlTest {
     @Test
     void seriesCompensatedGrids() {
         // a series capacitor (negative series reactance) makes the rows of its buses non diagonally dominant, the
-        // physical case behind the largest unrefined backward errors on real data: solves meet R41 with the default
+        // physical case behind the largest unrefined backward errors on real data: solves meet the accuracy target with the default
         // policy, both orientations
         Random random = new Random(31);
         for (int trial = 0; trial < 40; trial++) {
@@ -160,8 +160,8 @@ class AccuracyControlTest {
             LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(buses), LuOptions.DEFAULT);
             try (LuFactorization f = a.newFactorization()) {
                 f.factorize(a.entryMap(), m.values());
-                assertTrue(solveAndCheck(f, ac, random, true) <= R41, "trial " + trial);
-                assertTrue(solveAndCheck(f, ac, random, false) <= R41, "trial " + trial);
+                assertTrue(solveAndCheck(f, ac, random, true) <= ACCURACY_TARGET, "trial " + trial);
+                assertTrue(solveAndCheck(f, ac, random, false) <= ACCURACY_TARGET, "trial " + trial);
             }
         }
     }
@@ -175,8 +175,8 @@ class AccuracyControlTest {
                 f.factorize(a.entryMap(), m.values());
                 // NaN when no pivot was tiny enough to run the check
                 assertFalse(f.report().conditionEstimate() >= 1e12, context);
-                assertTrue(solveAndCheck(f, dense, random, false) <= R41, context);
-                assertTrue(solveAndCheck(f, dense, random, true) <= R41, context);
+                assertTrue(solveAndCheck(f, dense, random, false) <= ACCURACY_TARGET, context);
+                assertTrue(solveAndCheck(f, dense, random, true) <= ACCURACY_TARGET, context);
             }
         }
     }
@@ -203,7 +203,7 @@ class AccuracyControlTest {
     @Test
     void badStaticPivotIsRegularAndRefined() {
         // static pivoting breaks down on an exactly singular leading block of a regular matrix: the pivot is perturbed,
-        // the condition estimate says regular, and refinement restores R41 (R46, R47)
+        // the condition estimate says regular, and refinement restores the accuracy target
         Random random = new Random(3);
         int tested = 0;
         for (int trial = 0; trial < 60 && tested < 20; trial++) {
@@ -220,10 +220,10 @@ class AccuracyControlTest {
                 assertTrue(r.perturbedPivots() >= 1, "trial " + trial);
                 assertTrue(r.refinementArmed());
                 assertTrue(r.conditionEstimate() > 1 && r.conditionEstimate() < 1e12, "cond " + r.conditionEstimate());
-                assertTrue(solveAndCheck(f, ac, random, true) <= R41, "trial " + trial);
+                assertTrue(solveAndCheck(f, ac, random, true) <= ACCURACY_TARGET, "trial " + trial);
                 assertTrue(f.lastRefinementSteps() >= 1);
-                assertTrue(f.lastBackwardError() <= R41);
-                assertTrue(solveAndCheck(f, ac, random, false) <= R41, "trial " + trial);
+                assertTrue(f.lastBackwardError() <= ACCURACY_TARGET);
+                assertTrue(solveAndCheck(f, ac, random, false) <= ACCURACY_TARGET, "trial " + trial);
                 assertEquals(1, f.counters().getConditionEstimates());
                 assertEquals(0, f.counters().getRefinementFailures());
                 tested++;
@@ -247,8 +247,8 @@ class AccuracyControlTest {
             try (LuFactorization f = analysis.newFactorization()) {
                 f.factorize(analysis.entryMap(), m.values());
                 assertTrue(f.report().refinementArmed());
-                assertTrue(solveAndCheck(f, ac, random, true) <= R41);
-                assertTrue(solveAndCheck(f, ac, random, false) <= R41);
+                assertTrue(solveAndCheck(f, ac, random, true) <= ACCURACY_TARGET);
+                assertTrue(solveAndCheck(f, ac, random, false) <= ACCURACY_TARGET);
                 tested++;
             }
         }
@@ -280,7 +280,7 @@ class AccuracyControlTest {
             double berr = solveAndCheck(f, ac, random, false);
             assertTrue(Double.isNaN(f.lastBackwardError()));
             assertEquals(0, f.lastRefinementSteps());
-            assertTrue(berr > R41, "unrefined backward error " + berr); // the perturbation shows without refinement
+            assertTrue(berr > ACCURACY_TARGET, "unrefined backward error " + berr); // the perturbation shows without refinement
         }
         // STRICT: every solve checked, even on a regular matrix that needs no step; the target is reached
         double[][] regular = SyntheticGrids.acJacobian(SyntheticGrids.randomGrid(random, 15, 5), random, 1, 1, new boolean[15]);
@@ -303,7 +303,7 @@ class AccuracyControlTest {
     @Test
     void badlyScaledAndNonDominantDifferential() {
         // row and column scale factors over 16 orders of magnitude: one-pass equilibration can make good pivots look
-        // tiny; they are perturbed and the perturbation is corrected exactly (R41, R42, both kernels)
+        // tiny; they are perturbed and the perturbation is corrected exactly (both kernels)
         Random random = new Random(37);
         int perturbed = 0;
         for (int trial = 0; trial < 300; trial++) {
@@ -313,7 +313,7 @@ class AccuracyControlTest {
                 params = params.withItemSize(1);
             }
             RandomSystems.Case c = RandomSystems.generate(random, params);
-            LuFactorizationTest.Outcome o = LuFactorizationTest.check(c, options, random, R41, "trial " + trial + " " + c.description());
+            LuFactorizationTest.Outcome o = LuFactorizationTest.check(c, options, random, ACCURACY_TARGET, "trial " + trial + " " + c.description());
             perturbed += o.perturbed() ? 1 : 0;
         }
         assertTrue(perturbed > 5, "perturbed cases " + perturbed);
@@ -336,7 +336,7 @@ class AccuracyControlTest {
                 singular++;
                 continue;
             }
-            LuFactorizationTest.check(c, LuOptions.DEFAULT, random, R41, "non-dominant trial " + trial + " " + c.description());
+            LuFactorizationTest.check(c, LuOptions.DEFAULT, random, ACCURACY_TARGET, "non-dominant trial " + trial + " " + c.description());
             tested++;
         }
         assertEquals(150, tested, "small pivots " + smallPivot + ", singular " + singular);
@@ -346,7 +346,7 @@ class AccuracyControlTest {
     @Test
     void tinyStaticPivotsAreCorrected() {
         // the first eliminated block made nearly singular (relative gap 1e-12): its pivot is perturbed, the matrix is
-        // regular, and the corrected solves meet R41 without needing refinement steps
+        // regular, and the corrected solves meet the accuracy target without needing refinement steps
         Random random = new Random(41);
         int tested = 0;
         for (int trial = 0; trial < 60 && tested < 10; trial++) {
@@ -360,9 +360,9 @@ class AccuracyControlTest {
             try (LuFactorization f = a.newFactorization()) {
                 f.factorize(a.entryMap(), m.values());
                 assertEquals(1, f.report().perturbedPivots());
-                assertTrue(solveAndCheck(f, ac, random, false) <= R41);
+                assertTrue(solveAndCheck(f, ac, random, false) <= ACCURACY_TARGET);
                 assertTrue(f.lastRefinementSteps() <= 1, "steps " + f.lastRefinementSteps());
-                assertTrue(solveAndCheck(f, ac, random, true) <= R41);
+                assertTrue(solveAndCheck(f, ac, random, true) <= ACCURACY_TARGET);
                 tested++;
             }
         }
@@ -388,7 +388,7 @@ class AccuracyControlTest {
             }
         }
         // regular Jacobians whose leaf blocks of the elimination tree (pivot block = original block) are all made
-        // exactly singular: more than 8 bad static pivots of a regular matrix, refinement converges, regular and R41
+        // exactly singular: more than 8 bad static pivots of a regular matrix, refinement converges, regular and accurate
         double[][] big = blockDiagonal(random, 6, 1);
         CscMatrix m = SyntheticGrids.sparse(big);
         BlockStructure blocks = SyntheticGrids.acBlocks(big.length / 2);
@@ -405,8 +405,8 @@ class AccuracyControlTest {
         try (LuFactorization f = a.newFactorization()) {
             f.factorize(a.entryMap(), bad.values());
             assertTrue(f.report().perturbedPivots() > LowRankCorrection.MAX_RANK, "perturbed " + f.report().perturbedPivots());
-            assertTrue(solveAndCheck(f, big, random, true) <= R41);
-            assertTrue(solveAndCheck(f, big, random, false) <= R41);
+            assertTrue(solveAndCheck(f, big, random, true) <= ACCURACY_TARGET);
+            assertTrue(solveAndCheck(f, big, random, false) <= ACCURACY_TARGET);
         }
     }
 
@@ -595,7 +595,7 @@ class AccuracyControlTest {
     /**
      * Growth indicators each within their thresholds (max |L| 365, reciprocal pivot growth 0.0158) but together large
      * (ratio 2.3e4), and a solution spanning 6 decades: unrefined, the backward error was 5.5e-11 (found by the
-     * adversarial review of phase 1). The ratio arms refinement, which meets R41.
+     * an adversarial review). The ratio arms refinement, which meets the accuracy target.
      */
     @Test
     void combinedGrowthArmsRefinement() {

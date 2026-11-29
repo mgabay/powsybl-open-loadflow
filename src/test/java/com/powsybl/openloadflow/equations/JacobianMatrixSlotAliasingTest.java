@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Equations taking the place of others in the reference structure (C3) with a structured LU decomposition (block LU):
+ * Equations taking the place of others in the reference structure with a structured LU decomposition (block LU):
  * an equation absent from the reference structure takes the column (slot) of the reference equation paired with the
  * same variable when that equation has left the structure, and the structure is solved with the symbolic analysis of
  * the reference structure. Small handmade systems of three voltage variables, each one its own block, whose equations
@@ -226,7 +226,7 @@ class JacobianMatrixSlotAliasingTest {
     }
 
     /**
-     * Reference factorization (design decision D52), requested before any decomposition (the first factorization is
+     * Reference factorization, requested before any decomposition (the first factorization is
      * the reference) then on a structure mapped with an equation in the slot of another. A change of values and zeros
      * (a term deactivated) is factorized relative to the reference. A mapped structure whose entries are outside the
      * matrix of the reference (the voltage target of bus 0 back, a reference matrix without its derivative with respect
@@ -312,7 +312,7 @@ class JacobianMatrixSlotAliasingTest {
 
     /**
      * With KLU, an equation absent from the reference structure gives a new structure, decomposed from scratch, as
-     * before C3.
+     * with the other LU decompositions.
      */
     @Test
     void testNoSlotWithKlu() {

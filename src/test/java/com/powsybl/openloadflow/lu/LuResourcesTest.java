@@ -21,7 +21,7 @@ import java.util.concurrent.Future;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Allocation-free steady state (requirement R20) and thread model (requirements R17, R21).
+ * Allocation-free steady state and thread model.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -163,7 +163,7 @@ class LuResourcesTest {
             for (Future<double[][]> future : futures) {
                 double[][] results = future.get();
                 for (int k = 0; k < steps; k++) {
-                    assertArrayEquals(expected[k], results[k]); // exact equality: bit-identical (R17)
+                    assertArrayEquals(expected[k], results[k]); // exact equality: bit-identical
                 }
             }
         } finally {

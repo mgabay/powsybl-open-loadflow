@@ -308,7 +308,7 @@ class Block2KernelTest {
                 fs.solve(xs);
                 fb.solve(xb);
                 double[][] d = m.toDense();
-                // both solutions are backward stable (R41), so they agree within condcw times their backward errors
+                // both solutions are backward stable, so they agree within condcw times their backward errors
                 double berr = Math.max(Accuracy.backwardError(d, xs, b, false), Accuracy.backwardError(d, xb, b, false));
                 assertTrue(berr <= 1e-12, "trial " + trial + " berr " + berr);
                 berr = Math.max(Accuracy.backwardError(d, xs, b, false, false), Accuracy.backwardError(d, xb, b, false, false));

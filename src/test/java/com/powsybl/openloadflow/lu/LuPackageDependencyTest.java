@@ -16,7 +16,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * The solver package must stay self-contained (requirement R70): its production classes depend on {@code java.*}
+ * The solver package must stay self-contained: its production classes depend on {@code java.*}
  * only, so that it can be moved to another repository or module by a rename.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}

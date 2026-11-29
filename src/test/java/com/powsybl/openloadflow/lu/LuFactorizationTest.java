@@ -29,7 +29,7 @@ class LuFactorizationTest {
     /**
      * Factorizes a system, solves it in both orientations for a random right-hand side, and checks the solution
      * against the dense reference: componentwise backward error {@code <= maxBerr} (double-double residual) and
-     * forward error {@code <= 10 condcw max(berr, eps)} (requirement R42). Returns the worst outcome.
+     * forward error {@code <= 10 condcw max(berr, eps)}. Returns the worst outcome.
      */
     static Outcome check(RandomSystems.Case c, LuOptions options, Random random, double maxBerr, String context) {
         CscMatrix a = c.matrix();
@@ -50,9 +50,9 @@ class LuFactorizationTest {
                 } else {
                     f.solve(x);
                 }
-                // R41 on the backward error of R40 (with the Arioli-Demmel-Duff safeguard)
+                // accuracy target 1e-12 on the backward error (with the Arioli-Demmel-Duff safeguard)
                 double berr = Accuracy.backwardError(dense, x, b, transposed);
-                // R42 on the pure componentwise backward error, the one of the forward error bound
+                // pure componentwise backward error, the one of the forward error bound
                 double berrCw = Accuracy.backwardError(dense, x, b, transposed, false);
                 double[] reference = Accuracy.reference(dense, b, transposed);
                 double ferr = Accuracy.forwardError(x, reference);
@@ -100,7 +100,7 @@ class LuFactorizationTest {
 
     /**
      * Row and column scale factors over 16 orders of magnitude: one-pass equilibration can make good pivots look
-     * tiny, and the kernel then perturbs them. Safety net (D21): every unrefined solve either meets R41 or comes from
+     * tiny, and the kernel then perturbs them. Safety net: every unrefined solve either meets the accuracy target or comes from
      * a factorization that armed refinement. Returns the number of armed factorizations and the worst unrefined
      * backward error among them.
      */
@@ -210,7 +210,7 @@ class LuFactorizationTest {
         assertEquals(4, m.size());
     }
 
-    /** Power-of-2 row then column max-norm equilibration (decision D18), as the solver's virtual scaling. */
+    /** Power-of-2 row then column max-norm equilibration, as the solver's virtual scaling. */
     static double[][] equilibrate(double[][] d) {
         int n = d.length;
         double[][] e = new double[n][];
@@ -451,7 +451,7 @@ class LuFactorizationTest {
     void overflowWithFiniteValuesIsDecidedByTheFallback() {
         // diagonal pivoting on [[1e298, 1e305], [1e305, 1e305]]: the first scaled pivot (1e-7) is accepted, the
         // multiplier is 1e7 and the second pivot overflows to -infinity. The values are finite and the matrix regular:
-        // the threshold-pivoting fallback factorizes it (decision D57)
+        // the threshold-pivoting fallback factorizes it
         double[][] d = {{1e298, 1e305}, {1e305, 1e305}};
         CscMatrix m = matrix(d);
         LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.of(new int[] {0, 1}, new int[] {0, 1}), SCALAR);

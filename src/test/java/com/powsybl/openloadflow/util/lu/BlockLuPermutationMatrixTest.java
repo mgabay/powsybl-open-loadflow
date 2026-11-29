@@ -20,11 +20,10 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Permutation matrices (condition number 1) are decomposed and updated as by KLU (requirements R3 and R53):
+ * Permutation matrices (condition number 1) are decomposed and updated as by KLU:
  * with structural diagonal entries whose values are zero, or on a pattern that is the union of two permutations whose
  * values move from one to the other. The elimination with the static pairing overflows (cascade of perturbed zero
- * pivots), and the solver's threshold-pivoting fallback decides (decision D57). Found by the adversarial review of
- * phase 1.
+ * pivots), and the solver's threshold-pivoting fallback decides. Found by an adversarial review.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */

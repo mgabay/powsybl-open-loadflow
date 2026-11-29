@@ -15,7 +15,7 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Threshold-pivoting fallback ({@link PivotingLu}, decision D23 step 3, requirement R47): accurate on its own, forced
+ * Threshold-pivoting fallback ({@link PivotingLu}): accurate on its own, forced
  * on the differential cases, triggered when static pivoting and refinement cannot reach the target, and left at the
  * next factorization.
  *
@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class FallbackTest {
 
-    private static final double R41 = 1e-12;
+    private static final double ACCURACY_TARGET = 1e-12;
 
     private static double solveAndCheck(LuFactorization f, double[][] dense, Random random, boolean transposed) {
         double[] b = new double[dense.length];
@@ -64,14 +64,14 @@ class FallbackTest {
                 double[] x = b.clone();
                 lu.solve(x, transposed);
                 double berr = Accuracy.backwardError(dense, x, b, transposed);
-                assertTrue(berr <= R41, "trial " + trial + " transposed " + transposed + " berr " + berr);
+                assertTrue(berr <= ACCURACY_TARGET, "trial " + trial + " transposed " + transposed + " berr " + berr);
             }
         }
     }
 
     @Test
     void forcedFallbackOnTheDifferentialSuites() {
-        // the generators, seeds and checks (R41, R42) of LuFactorizationTest.differentialScalarKernel and
+        // the generators, seeds and checks of LuFactorizationTest.differentialScalarKernel and
         // Block2KernelTest.differentialWithRandomPartitions, every factorization replaced by the fallback
         LuOptions scalar = LuFactorizationTest.SCALAR.toBuilder().forceFallback(true).build();
         Random random = new Random(1129L);
@@ -79,7 +79,7 @@ class FallbackTest {
             RandomSystems.Params params = RandomSystems.Params.DEFAULT.withScale(2).withItemSize(1)
                     .withMaxItems(1 + random.nextInt(60)).withPairedFraction(trial % 4 == 0 ? 0.5 : 1.0);
             RandomSystems.Case c = RandomSystems.generate(random, params);
-            LuFactorizationTest.check(c, scalar, random, R41, "scalar trial " + trial + " " + c.description());
+            LuFactorizationTest.check(c, scalar, random, ACCURACY_TARGET, "scalar trial " + trial + " " + c.description());
         }
         LuOptions block = Block2KernelTest.BLOCK.toBuilder().forceFallback(true).build();
         random = new Random(291126L);
@@ -87,7 +87,7 @@ class FallbackTest {
             RandomSystems.Params params = RandomSystems.Params.DEFAULT.withScale(2)
                     .withMaxItems(1 + random.nextInt(30)).withPairedFraction(trial % 4 == 0 ? 0.5 : 1.0);
             RandomSystems.Case c = RandomSystems.generate(random, params);
-            LuFactorizationTest.check(c, block, random, R41, "block trial " + trial + " " + c.description());
+            LuFactorizationTest.check(c, block, random, ACCURACY_TARGET, "block trial " + trial + " " + c.description());
         }
     }
 
@@ -104,8 +104,8 @@ class FallbackTest {
                 assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
                 assertEquals(1, f.counters().getFallbacks());
                 double[][] dense = m.toDense();
-                assertTrue(solveAndCheck(f, dense, random, false) <= R41, "trial " + trial);
-                assertTrue(solveAndCheck(f, dense, random, true) <= R41, "trial " + trial);
+                assertTrue(solveAndCheck(f, dense, random, false) <= ACCURACY_TARGET, "trial " + trial);
+                assertTrue(solveAndCheck(f, dense, random, true) <= ACCURACY_TARGET, "trial " + trial);
                 // sparse and multiple right-hand sides go through the fallback too (dense path, column by column)
                 int n = m.size();
                 double[] x = new double[n];
@@ -121,7 +121,7 @@ class FallbackTest {
                 two[0] = 1;
                 f.solve(two, 2, LuFactorization.RhsLayout.COLUMN_MAJOR, false);
                 assertArrayEquals(x, Arrays.copyOf(two, n), 1e-15 * Accuracy.normInf(x));
-                assertTrue(Accuracy.backwardError(dense, x, b, false) <= R41);
+                assertTrue(Accuracy.backwardError(dense, x, b, false) <= ACCURACY_TARGET);
             }
         }
     }
@@ -155,11 +155,11 @@ class FallbackTest {
             assertTrue(report.perturbedPivots() > LowRankCorrection.MAX_RANK);
             assertEquals(FactorizationReport.Kind.FALLBACK, report.kind());
             assertTrue(report.conditionEstimate() < 1e3, "condition estimate " + report.conditionEstimate());
-            assertTrue(solveAndCheck(f, d, random, false) <= R41);
-            assertTrue(solveAndCheck(f, d, random, true) <= R41);
+            assertTrue(solveAndCheck(f, d, random, false) <= ACCURACY_TARGET);
+            assertTrue(solveAndCheck(f, d, random, true) <= ACCURACY_TARGET);
             assertEquals(1, f.counters().getFallbacks());
             assertFalse(f.accuracyTargetMissed());
-            // the scale factors were recomputed for the values of the fallback (decision D18)
+            // the scale factors were recomputed for the values of the fallback
             for (int slot = 0; slot < n; slot++) {
                 int row = a.rowOfSlot[slot];
                 double max = 0;
@@ -179,7 +179,7 @@ class FallbackTest {
             f.factorize(a.entryMap(), good.values());
             assertEquals(FactorizationReport.Kind.FULL, f.report().kind());
             assertEquals(0, f.report().perturbedPivots());
-            assertTrue(solveAndCheck(f, dominant, random, true) <= R41);
+            assertTrue(solveAndCheck(f, dominant, random, true) <= ACCURACY_TARGET);
             assertEquals(1, f.counters().getFallbacks());
         }
     }
@@ -233,7 +233,7 @@ class FallbackTest {
             f.factorize(a.entryMap(), ms.values());
             assertEquals(0, f.report().perturbedPivots());
             assertEquals(1, f.counters().getRescaleRetries());
-            assertTrue(solveAndCheck(f, small, new Random(34), false) <= R41);
+            assertTrue(solveAndCheck(f, small, new Random(34), false) <= ACCURACY_TARGET);
             // the refreshed scale factors are kept: no retry when the same values come again
             f.factorize(a.entryMap(), ms.values());
             assertEquals(1, f.counters().getRescaleRetries());
@@ -243,7 +243,7 @@ class FallbackTest {
             assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), sm.values()));
             assertEquals(2, f.counters().getRescaleRetries());
             f.factorize(a.entryMap(), m.values());
-            assertTrue(solveAndCheck(f, d, new Random(35), true) <= R41);
+            assertTrue(solveAndCheck(f, d, new Random(35), true) <= ACCURACY_TARGET);
         }
     }
 

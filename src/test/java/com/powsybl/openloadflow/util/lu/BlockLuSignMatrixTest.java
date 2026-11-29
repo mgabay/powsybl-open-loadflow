@@ -16,10 +16,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * A regular, well-conditioned matrix (entries in {-1, 0, 1}, determinant -9, 1-norm condition number 68.4) is
- * decomposed and solved as by the dense LU (requirements R46 and R47). Its diagonal is not full, so the adapter
+ * decomposed and solved as by the dense LU. Its diagonal is not full, so the adapter
  * analyses it with a maximum product matching of its values; the matched static pivots cancel exactly in the
  * elimination, three zero pivots are perturbed and the capacitance of their correction is numerically singular: the
- * solver's threshold-pivoting fallback decides (decision D57). Found by the adversarial review of phase 1 (2 such
+ * solver's threshold-pivoting fallback decides. Found by an adversarial review (2 such
  * matrices among 12222 regular random {-1, 0, 1} matrices of order 3 to 9).
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}

@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Slots of {@link JacobianReferenceLayout} (C3): only the columns paired on the diagonal with their variable.
+ * Slots of {@link JacobianReferenceLayout}: only the columns paired on the diagonal with their variable.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */

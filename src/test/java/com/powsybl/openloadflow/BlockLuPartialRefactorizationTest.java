@@ -44,10 +44,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Security and sensitivity analyses with the block LU solver and Jacobian structure preservation: the Jacobian of the
- * base state is factorized as the reference of the analysis (design decision D52), and the first factorization of each
+ * base state is factorized as the reference of the analysis, and the first factorization of each
  * contingency (branch outage: values and zeros changed, or a lost bus: structure mapped onto the reference one) is a
  * partial factorization relative to it. Results of the dense LU; bitwise independent of the contingency order and of
- * the thread count (requirement R17).
+ * the thread count.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -226,7 +226,7 @@ class BlockLuPartialRefactorizationTest {
 
     /**
      * AC sensitivity analysis with branch and generator contingencies of IEEE 118, with and without reactive limits:
-     * bitwise the same values with the contingencies in reverse order and with 4 and 8 threads (requirement R17).
+     * bitwise the same values with the contingencies in reverse order and with 4 and 8 threads.
      */
     @ParameterizedTest(name = "reactiveLimits={0}")
     @ValueSource(booleans = {false, true})

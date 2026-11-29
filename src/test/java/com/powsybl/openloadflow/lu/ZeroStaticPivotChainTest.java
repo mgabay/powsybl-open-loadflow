@@ -13,13 +13,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Chains of exactly zero static pivots (requirements R16, R46, R47): a cyclic permutation matrix (entries 1 at
+ * Chains of exactly zero static pivots: a cyclic permutation matrix (entries 1 at
  * {@code ((j + 1) % n, j)}, condition number 1) given with explicit zeros on its diagonal and a diagonal pairing has
  * {@code n - 1} zero static pivots, each perturbed pivot multiplying the next fill by {@code 1 / perturbationThreshold}
  * (6.7e7). The static verdict is then singular (orders 5 to 9: correction computed from factors with a growth of 1e31
- * and more) or the elimination overflows (orders 41 and above): the threshold-pivoting fallback decides (decision
- * D57), as it does for orders 10 to 40 (more perturbed pivots than the correction handles). Found by the adversarial
- * review of phase 1.
+ * and more) or the elimination overflows (orders 41 and above): the threshold-pivoting fallback
+ * decides, as it does for orders 10 to 40 (more perturbed pivots than the correction handles). Found by an
+ * adversarial review.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */

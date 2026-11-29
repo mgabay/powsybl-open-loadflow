@@ -72,8 +72,11 @@
  *     growth indicators beyond their thresholds: an exactly zero pivot computed with a growth of 1e7 to 1e12 comes out
  *     as rounding noise around 1e-9 to 1e-6, above the pivot thresholds), the matrix is reported singular if the
  *     correction of the perturbations is singular, or if its 1-norm condition number, estimated (Hager-Higham) with
- *     exact solves on the 1-norm equilibrated matrix, exceeds 1e12. Real data arms refinement, hence runs the estimate,
- *     on about 4% of the factorizations. On synthetic power-flow matrices with a lost angle reference {@code theta_ref
+ *     exact solves, exceeds 1e12. The estimate is first computed on the matrix with the power-of-2 scaling of the
+ *     factorization: an estimate in any scaling bounds the best-scaling one from above, so a value below 1e12 (and
+ *     reliable, see below) supports the regular verdict. Otherwise it is computed again on the 1-norm equilibrated
+ *     matrix, which rescues regular matrices that only look singular because of their scaling. Real data arms
+ *     refinement, hence runs the estimate, on about 4% of the factorizations. On synthetic power-flow matrices with a lost angle reference {@code theta_ref
  *     - (1 - delta) theta_k}, the estimate is above 1.6e16 for {@code delta = 0}, in [1.5e13, 1.6e14] for 1e-12 and
  *     below 1.4e10 for 1e-8, against 15 to 800 for regular grids and at most 3.5e7 for random regular matrices with
  *     scale factors over 16 orders of magnitude. The backward error is never the criterion: singular systems are solved

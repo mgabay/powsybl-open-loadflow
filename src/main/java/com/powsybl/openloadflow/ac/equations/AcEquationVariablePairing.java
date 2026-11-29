@@ -70,6 +70,21 @@ class AcEquationVariablePairing implements EquationVariablePairing<AcVariableTyp
     }
 
     /**
+     * Blocks of a bus (voltage angle and magnitude), of a zero impedance branch (dummy active and reactive flows) and
+     * of a converter (active and reactive power at the AC side): the 2x2 blocks of the coupled active and reactive
+     * halves of the load flow. Ratios, phase shifts, susceptances and DC voltages are blocks of their own.
+     */
+    @Override
+    public int getBlockGroup(AcVariableType variableType) {
+        return switch (variableType) {
+            case BUS_PHI, BUS_V -> 0;
+            case DUMMY_P, DUMMY_Q -> 1;
+            case CONV_P_AC, CONV_Q_AC -> 2;
+            default -> -1;
+        };
+    }
+
+    /**
      * Propose to pair each active equation of a type with the variable of the same element. Each equation only competes
      * for its own element's variable, so the order of such passes matters only between equation types sharing a
      * variable type.

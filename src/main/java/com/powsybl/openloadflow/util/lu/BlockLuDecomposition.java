@@ -28,16 +28,19 @@ import java.util.Objects;
  * <p>
  * Pairing of the columns (equations) with rows (static pivots):
  * <ul>
- *     <li>when every column has a structural diagonal entry, the diagonal: this is the case of the matrices Open Load
- *     Flow builds with its natural equation/variable pairing (each equation paired on the diagonal with the variable it
- *     determines, e.g. the active power balance of a bus with its voltage angle), and of the DC and admittance systems,
- *     whose numbering already pairs them;</li>
+ *     <li>when the matrix comes with its pairing and blocks ({@link BlockLuMatrixFactory#create(int[], int[], double[],
+ *     com.powsybl.openloadflow.lu.BlockStructure)}, e.g. the solver layout of an Open Load Flow Jacobian with the
+ *     blocks of its model), those, the solver completing the pairing of unpaired columns from the pattern;</li>
+ *     <li>otherwise, when every column has a structural diagonal entry, the diagonal: this is the case of the matrices
+ *     Open Load Flow builds with its natural equation/variable pairing without giving blocks (each equation paired on
+ *     the diagonal with the variable it determines, e.g. the active power balance of a bus with its voltage angle), and
+ *     of the DC and admittance systems, whose numbering already pairs them;</li>
  *     <li>otherwise, a maximum product matching of the values given to {@link BlockLuMatrix#decomposeLU()}, kept for
  *     all later updates.</li>
  * </ul>
- * Paired columns with the same couplings (e.g. the two equations of an AC bus) are then grouped into 2x2 blocks
- * ({@link com.powsybl.openloadflow.lu.LuOptions#supervariables()}), inside which pivots are chosen from the values at
- * every factorization. A numerically poor pairing is caught by the accuracy control of the solver (refinement, then a
+ * Without given blocks, paired columns with the same couplings (e.g. the two equations of an AC bus) are then grouped
+ * into 2x2 blocks ({@link com.powsybl.openloadflow.lu.LuOptions#supervariables()}). Inside blocks, pivots are chosen
+ * from the values at every factorization. A numerically poor pairing is caught by the accuracy control of the solver (refinement, then a
  * threshold-pivoting fallback), at a cost but without loss of accuracy.
  * <p>
  * {@link #update(boolean)} always computes a new numeric factorization: the solver keeps no pivot sequence from one
@@ -83,9 +86,13 @@ final class BlockLuDecomposition implements LUDecomposition {
         long start = System.nanoTime();
         CscPattern pattern = matrix.toPattern();
         valueCount = pattern.nonZeroCount();
-        diagonalPairing = hasFullDiagonal(pattern);
+        BlockStructure blocks = matrix.getBlockStructure();
+        diagonalPairing = blocks == null && hasFullDiagonal(pattern);
         try {
-            if (diagonalPairing) {
+            if (blocks != null) {
+                // pairing and blocks known by the creator of the matrix (model blocks): no grouping of its own
+                analysis = LuAnalysis.analyze(pattern, blocks, matrix.getOptions().toBuilder().supervariables(false).build());
+            } else if (diagonalPairing) {
                 int[] identity = new int[pattern.size()];
                 Arrays.setAll(identity, k -> k);
                 analysis = LuAnalysis.analyze(pattern, BlockStructure.of(identity, identity), matrix.getOptions());
@@ -104,9 +111,16 @@ final class BlockLuDecomposition implements LUDecomposition {
         }
         if (LOGGER.isDebugEnabled()) {
             LOGGER.debug("Block LU decomposition of a matrix of order {} with {} entries ({} pairing, kernel blocks {}x{}, {} blocks, {} factor blocks) done in {} us",
-                    pattern.size(), valueCount, diagonalPairing ? "diagonal" : "weighted matching", analysis.kernelBlockSize(),
+                    pattern.size(), valueCount, pairingName(blocks), analysis.kernelBlockSize(),
                     analysis.kernelBlockSize(), analysis.blockCount(), analysis.factorBlockCount(), (System.nanoTime() - start) / 1000);
         }
+    }
+
+    private String pairingName(BlockStructure blocks) {
+        if (blocks != null) {
+            return "given";
+        }
+        return diagonalPairing ? "diagonal" : "weighted matching";
     }
 
     private static MatrixException toMatrixException(LuException e) {

@@ -12,6 +12,9 @@ import com.powsybl.math.matrix.LUDecomposition;
 import com.powsybl.math.matrix.Matrix;
 import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.math.matrix.MatrixFactory;
+import com.powsybl.openloadflow.lu.BlockStructure;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
+import gnu.trove.map.hash.TLongIntHashMap;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -169,9 +172,13 @@ final class JacobianSolverLayout {
         }
 
         int entryCount = entries.getCount();
-        Matrix solverMatrix = matrixFactory.create(n, n, entryCount);
         int[] solverElementIndexes = new int[entryCount];
-        if (identityRows && entries.hasSortedRows()) {
+        Matrix solverMatrix;
+        if (matrixFactory instanceof BlockLuMatrixFactory blockLuMatrixFactory) {
+            BlockStructure blocks = createBlockStructure(index, equationSystem.getVariablePairing(), pairing.getPairCount(), rowPositions);
+            solverMatrix = createBlockLuMatrix(blockLuMatrixFactory, entries, rowPositions, columnPositions, blocks, solverElementIndexes);
+        } else if (identityRows && entries.hasSortedRows()) {
+            solverMatrix = matrixFactory.create(n, n, entryCount);
             // usual case of a full pairing: only the columns move, and the rows of each column are already sorted
             int[] columnStart = entries.getColumnStart();
             int[] columnAtPosition = new int[n];
@@ -185,6 +192,7 @@ final class JacobianSolverLayout {
                 }
             }
         } else {
+            solverMatrix = matrixFactory.create(n, n, entryCount);
             int[] solverColumnStart = new int[n + 1];
             int[] solverOrder = sortEntries(entries, rowPositions, columnPositions, solverColumnStart);
             for (int column = 0; column < n; column++) {
@@ -197,6 +205,81 @@ final class JacobianSolverLayout {
         }
         return new JacobianSolverLayout(pairing.getPairCount(), pairing.getCompletedColumns(), columnPositions, identityRows ? null : rowPositions,
                 solverMatrix, solverElementIndexes);
+    }
+
+    /**
+     * Block LU solver matrix, built at once from arrays rather than entry by entry: the same entries in the same order
+     * as {@link Matrix#addAndGetIndex} calls in solver column order would give (rows sorted in each column, repeated
+     * entries merged), so that the matrix, and the element index of each Jacobian entry, do not depend on how it is
+     * built.
+     */
+    private static Matrix createBlockLuMatrix(BlockLuMatrixFactory factory, JacobianEntries entries, int[] rowPositions,
+                                              int[] columnPositions, BlockStructure blocks, int[] solverElementIndexes) {
+        int n = columnPositions.length;
+        int[] solverColumnStart = new int[n + 1];
+        int[] solverOrder = sortEntries(entries, rowPositions, columnPositions, solverColumnStart);
+        int[] columnStart = new int[n + 1];
+        int[] rowIndices = new int[solverOrder.length];
+        double[] values = new double[solverOrder.length];
+        int count = 0;
+        for (int column = 0; column < n; column++) {
+            columnStart[column] = count;
+            for (int i = solverColumnStart[column]; i < solverColumnStart[column + 1]; i++) {
+                int entry = solverOrder[i];
+                int row = rowPositions[entries.getRow(entry)];
+                if (count > columnStart[column] && rowIndices[count - 1] == row) {
+                    // repeated (row, column) entries are adjacent here: merged
+                    values[count - 1] += entries.getValue(entry);
+                } else {
+                    rowIndices[count] = row;
+                    values[count++] = entries.getValue(entry);
+                }
+                solverElementIndexes[entry] = count - 1;
+            }
+        }
+        columnStart[n] = count;
+        return factory.create(columnStart, rowIndices, values, blocks);
+    }
+
+    /**
+     * Pairing and blocks of the solver matrix: each pair on the diagonal, unpaired columns (the last ones) left to the
+     * solver, and the block of each pair given by the variable of its row (see
+     * {@link EquationVariablePairing#getBlockGroup}), so that the two pairs of a bus form one block whatever its
+     * equations. Blocks are numbered in solver position order.
+     */
+    private static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> BlockStructure createBlockStructure(EquationSystemIndex<V, E> index,
+                                                                                                                 EquationVariablePairing<V, E> variablePairing,
+                                                                                                                 int pairCount, int[] rowPositions) {
+        int n = rowPositions.length;
+        final long noKey = -1;
+        long[] keyAtPosition = new long[n];
+        Arrays.fill(keyAtPosition, noKey);
+        if (variablePairing != null) {
+            for (Variable<V> variable : index.getSortedVariablesToFind()) {
+                int position = rowPositions[variable.getRow()];
+                int group = variablePairing.getBlockGroup(variable.getType());
+                if (position < pairCount && group >= 0) {
+                    keyAtPosition[position] = ((long) group << 32) | (variable.getElementNum() & 0xFFFFFFFFL);
+                }
+            }
+        }
+        int[] pairedRow = new int[n];
+        int[] blockOfColumn = new int[n];
+        TLongIntHashMap blockByKey = new TLongIntHashMap(n, 0.5f, noKey, -1);
+        int blockCount = 0;
+        for (int position = 0; position < n; position++) {
+            pairedRow[position] = position < pairCount ? position : -1;
+            long key = keyAtPosition[position];
+            int block = key == noKey ? -1 : blockByKey.get(key);
+            if (block == -1) {
+                block = blockCount++;
+                if (key != noKey) {
+                    blockByKey.put(key, block);
+                }
+            }
+            blockOfColumn[position] = block;
+        }
+        return BlockStructure.of(pairedRow, blockOfColumn);
     }
 
     /**

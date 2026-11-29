@@ -24,6 +24,7 @@ import com.powsybl.openloadflow.network.LfBus;
 import com.powsybl.openloadflow.network.LfNetwork;
 import com.powsybl.openloadflow.network.impl.Networks;
 import com.powsybl.openloadflow.network.util.UniformValueVoltageInitializer;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -76,7 +77,7 @@ class JacobianSolverLayoutTest {
     }
 
     static Stream<Arguments> matrixFactories() {
-        return Stream.of(Arguments.of(new DenseMatrixFactory()), Arguments.of(new SparseMatrixFactory()));
+        return Stream.of(Arguments.of(new DenseMatrixFactory()), Arguments.of(new SparseMatrixFactory()), Arguments.of(new BlockLuMatrixFactory()));
     }
 
     private static double[] randomVector(int n, long seed) {
@@ -366,7 +367,7 @@ class JacobianSolverLayoutTest {
             assertTrue(context.pair(0, 1));
             assertTrue(context.pair(1, 0));
         });
-        for (MatrixFactory matrixFactory : new MatrixFactory[] {new DenseMatrixFactory(), new SparseMatrixFactory()}) {
+        for (MatrixFactory matrixFactory : new MatrixFactory[] {new DenseMatrixFactory(), new SparseMatrixFactory(), new BlockLuMatrixFactory()}) {
             JacobianSolverLayout layout = JacobianSolverLayout.create(system, entries, matrixFactory);
             assertEquals(2, layout.getPairCount());
             DenseMatrix s = layout.getSolverMatrix().toDense();

@@ -117,4 +117,17 @@ public interface EquationVariablePairing<V extends Enum<V> & Quantity, E extends
     default boolean isIdentity(EquationSystemIndex<V, E> index) {
         return false;
     }
+
+    /**
+     * Group of a variable type in the block structure given to solvers that factorize small dense blocks (see
+     * {@link com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory}): the variables of the same element whose types
+     * have the same group form a block, e.g. the voltage angle and magnitude of a bus. The solver layout gives each
+     * pair the block of its variable, so that the block of a bus holds its two equations whatever they are (active and
+     * reactive power balances, or active power balance and voltage target). Other solvers ignore it.
+     *
+     * @return a non-negative group, or -1 if variables of this type form their own block
+     */
+    default int getBlockGroup(V variableType) {
+        return -1;
+    }
 }

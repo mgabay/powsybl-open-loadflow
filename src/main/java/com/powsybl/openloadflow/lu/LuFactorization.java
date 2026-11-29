@@ -69,7 +69,8 @@ public final class LuFactorization implements AutoCloseable {
     private final double[] y;
 
     // scaling workspaces in caller numbering
-    private final double[] rowMax;
+    private final double[] colMax;
+    private final long[] rowMaxBits;
     private final double[] rowScale;
     private final double[] colScale;
 
@@ -119,7 +120,8 @@ public final class LuFactorization implements AutoCloseable {
         this.kernel = analysis.s == 2 ? new Block2Kernel() : new Block1Kernel();
         this.factors = new Factors(analysis.symbolic, analysis.s);
         this.y = new double[analysis.s * analysis.blockCount];
-        this.rowMax = new double[analysis.n];
+        this.colMax = new double[analysis.n];
+        this.rowMaxBits = new long[analysis.n];
         this.rowScale = new double[analysis.n];
         this.colScale = new double[analysis.n];
     }
@@ -250,26 +252,25 @@ public final class LuFactorization implements AutoCloseable {
         int n = pattern.n;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;
-        Arrays.fill(rowMax, 0);
+        // maxima of magnitudes taken on their raw bits, whose long order is the order of non-negative doubles: no
+        // unpredictable branch, no latency chain of Math.max on doubles (half the time of the pass on RTE 6515). A NaN
+        // gives a non-finite maximum (factor 1), and the factorization reports it.
+        Arrays.fill(rowMaxBits, 0);
         for (int e = 0; e < colStart[n]; e++) {
-            double a = Math.abs(values[e]);
-            if (a > rowMax[rowIndex[e]]) {
-                rowMax[rowIndex[e]] = a;
-            }
+            int i = rowIndex[e];
+            rowMaxBits[i] = Math.max(rowMaxBits[i], Double.doubleToRawLongBits(Math.abs(values[e])));
         }
         for (int i = 0; i < n; i++) {
-            rowScale[i] = powerOfTwoScale(rowMax[i]);
+            rowScale[i] = powerOfTwoScale(Double.longBitsToDouble(rowMaxBits[i]));
         }
         for (int j = 0; j < n; j++) {
-            double max = 0;
+            long maxBits = 0;
             for (int e = colStart[j]; e < colStart[j + 1]; e++) {
-                double a = Math.abs(values[e]) * rowScale[rowIndex[e]];
-                if (a > max) {
-                    max = a;
-                }
+                maxBits = Math.max(maxBits, Double.doubleToRawLongBits(Math.abs(values[e]) * rowScale[rowIndex[e]]));
             }
+            double max = Double.longBitsToDouble(maxBits);
             colScale[j] = powerOfTwoScale(max);
-            rowMax[j] = max * colScale[j]; // reused for the scaled column maxima
+            colMax[j] = max * colScale[j];
         }
         int[] columnOfSlot = analysis.columnOfSlot;
         int[] rowOfSlot = analysis.rowOfSlot;
@@ -278,7 +279,7 @@ public final class LuFactorization implements AutoCloseable {
             if (c >= 0) {
                 factors.rowScale[slot] = rowScale[rowOfSlot[slot]];
                 factors.colScale[slot] = colScale[c];
-                factors.colMaxScaled[slot] = rowMax[c];
+                factors.colMaxScaled[slot] = colMax[c];
             } else {
                 // padded unknown: unit diagonal
                 factors.rowScale[slot] = 1;
@@ -288,8 +289,14 @@ public final class LuFactorization implements AutoCloseable {
         }
     }
 
-    private static double powerOfTwoScale(double max) {
-        return max > 0 && Double.isFinite(max) ? Math.scalb(1.0, -Math.getExponent(max)) : 1;
+    static double powerOfTwoScale(double max) {
+        if (!(max > 0) || !Double.isFinite(max)) {
+            return 1;
+        }
+        // 2^-e built from its bits (biased exponent 1023 - e) rather than by Math.scalb, which is not an intrinsic and
+        // made the scaling pass as slow as a factorization; e = 1023 would give a subnormal result
+        int e = Math.getExponent(max);
+        return e < Double.MAX_EXPONENT ? Double.longBitsToDouble((long) (Double.MAX_EXPONENT - e) << 52) : Math.scalb(1.0, -e);
     }
 
     /**

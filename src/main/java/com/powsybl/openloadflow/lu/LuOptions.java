@@ -76,6 +76,14 @@ import java.util.Objects;
  * @param supervariables whether single-column items with the same couplings are grouped by pairs into 2x2 blocks
  *                       (decision D12 of the design, for matrices given without their blocks, such as through a
  *                       generic matrix adapter). Default false: the caller's items are used as given
+ * @param partialChangeTolerance relative difference below which a value is considered unchanged by a partial
+ *                               factorization ({@link LuFactorization#factorizePartial}): {@code |v - r| <= tolerance
+ *                               max(|v|, |r|)} for a value {@code v} and its reference value {@code r}. Default 0: bit
+ *                               for bit comparison, the partial factorization being then bitwise a full one with the
+ *                               same scale factors. A tolerance of a few ulps keeps the factorization partial when the
+ *                               caller recomputes values that differ only by rounding (it then factorizes a matrix
+ *                               within this relative distance of the given one, componentwise, which adds about this
+ *                               tolerance to the componentwise backward error)
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
 public record LuOptions(KernelSelection kernel,
@@ -95,7 +103,8 @@ public record LuOptions(KernelSelection kernel,
                         boolean rescaleEveryFactorization,
                         int panelWidth,
                         boolean supervariables,
-                        boolean forceFallback) {
+                        boolean forceFallback,
+                        double partialChangeTolerance) {
 
     /**
      * Kernel block size selection.
@@ -147,6 +156,7 @@ public record LuOptions(KernelSelection kernel,
         if (panelWidth < 1 || panelWidth > 64) {
             throw new IllegalArgumentException("panelWidth must be between 1 and 64: " + panelWidth);
         }
+        checkPositive("partialChangeTolerance", partialChangeTolerance, true);
     }
 
     private static void checkPositive(String name, double value, boolean zeroAllowed) {
@@ -192,6 +202,7 @@ public record LuOptions(KernelSelection kernel,
         private int panelWidth = 32;
         private boolean supervariables = false;
         private boolean forceFallback = false;
+        private double partialChangeTolerance = 0;
 
         private Builder() {
         }
@@ -214,6 +225,7 @@ public record LuOptions(KernelSelection kernel,
             rescaleEveryFactorization = o.rescaleEveryFactorization;
             panelWidth = o.panelWidth;
             supervariables = o.supervariables;
+            partialChangeTolerance = o.partialChangeTolerance;
             forceFallback = o.forceFallback;
         }
 
@@ -319,6 +331,12 @@ public record LuOptions(KernelSelection kernel,
             return this;
         }
 
+        /** Sets {@link LuOptions#partialChangeTolerance()}. */
+        public Builder partialChangeTolerance(double value) {
+            partialChangeTolerance = value;
+            return this;
+        }
+
         /** Sets {@link LuOptions#forceFallback()}. */
         public Builder forceFallback(boolean value) {
             forceFallback = value;
@@ -334,7 +352,7 @@ public record LuOptions(KernelSelection kernel,
             return new LuOptions(kernel, maxPaddingFraction, denseNodeMinDegree, denseNodeFactor, orderingWorkCapFactor,
                     perturbation, perturbationThreshold, maxLThreshold, rgrowthThreshold, singularPivotThreshold,
                     singularConditionThreshold, accuracyPolicy, refinementMaxSteps, refinementMaxStepsPerturbed,
-                    rescaleEveryFactorization, panelWidth, supervariables, forceFallback);
+                    rescaleEveryFactorization, panelWidth, supervariables, forceFallback, partialChangeTolerance);
         }
     }
 }

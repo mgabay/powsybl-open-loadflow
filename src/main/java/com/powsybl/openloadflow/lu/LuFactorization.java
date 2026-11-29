@@ -607,14 +607,15 @@ public final class LuFactorization implements AutoCloseable {
      * Factorizes new values by recomputing only what changed relative to the reference factorization (decision D25 of
      * the design, requirement R7).
      * <p>
-     * The changed entries are found by comparing the values with those of the reference (bit for bit, so that values
-     * recomputed identically count as unchanged). Each changed entry marks the earlier, in elimination order, of its
+     * The changed entries are found by comparing the values with those of the reference: bit for bit, so that values
+     * recomputed identically count as unchanged, or within {@link LuOptions#partialChangeTolerance()}. Each changed entry marks the earlier, in elimination order, of its
      * block row and block column; the block columns to recompute are the union of the elimination tree paths from
      * these blocks to the roots (all the others depend only on unchanged data). The scale factors of the rows and
      * columns of the changed blocks are recomputed, the others are those of the reference (also those of an unchanged
      * block sharing a changed entry, whose maximum may have changed: the scaling can differ from a full recomputation,
-     * which only steers pivot choices and indicators). The result is bitwise the factorization {@link #factorize} would
-     * compute with the same scale factors.
+     * which only steers pivot choices and indicators). With a zero {@link LuOptions#partialChangeTolerance()}, the result is
+     * bitwise the factorization {@link #factorize} would compute with the same scale factors; with a tolerance, the one of
+     * a matrix within that relative distance of the given one, componentwise.
      * <p>
      * A full factorization is done instead, and reported as such ({@link FactorizationReport.Kind#PARTIAL_REQUESTED_FULL_PERFORMED}),
      * when there is no reference for this map, when the paths carry more than 60% of the work of a factorization, or
@@ -718,6 +719,9 @@ public final class LuFactorization implements AutoCloseable {
     /** Full factorization instead of a partial one, with the current (reference or mixed) scale factors kept. */
     private void fullInsteadOfPartial(EntryMap map, double[] values) {
         counters.partialRequestedFullPerformed++;
+        // fresh scale factors, as for the reference: the result depends on the values only, not on what this object
+        // factorized before (decision 16: the factorization of a contingency does not depend on the previous ones)
+        scaled = false;
         factorize(map, values);
         lastKind = FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED;
     }
@@ -735,7 +739,7 @@ public final class LuFactorization implements AutoCloseable {
         int nnz = colStart[analysis.n];
         // flat comparison (changes are few), then the column of each changed entry by binary search
         for (int e = 0; e < nnz; e++) {
-            if (Double.doubleToRawLongBits(values[e]) != Double.doubleToRawLongBits(referenceValues[e])) {
+            if (isChanged(values[e], referenceValues[e])) {
                 int c = columnOfEntry(colStart, e);
                 int b = Math.min(analysis.slotOfColumn[c] >> shift, analysis.slotOfRow[rowIndex[e]] >> shift);
                 if (blockMark[b] != stamp) {
@@ -745,6 +749,22 @@ public final class LuFactorization implements AutoCloseable {
             }
         }
         return count;
+    }
+
+    /**
+     * Whether {@code |v - r| <= tolerance max(|v|, |r|)}, for a finite value {@code v} ({@code r}, a value of the
+     * reference factorization, is finite): an infinite value always counts as changed, so that the factorization
+     * reports it.
+     */
+    private static boolean isWithinTolerance(double v, double r, double tolerance) {
+        return Double.isFinite(v) && Math.abs(v - r) <= tolerance * Math.max(Math.abs(v), Math.abs(r));
+    }
+
+    /** Whether a value differs from its reference value (see {@link LuOptions#partialChangeTolerance()}). */
+    private boolean isChanged(double value, double referenceValue) {
+        double tolerance = options.partialChangeTolerance();
+        return Double.doubleToRawLongBits(value) != Double.doubleToRawLongBits(referenceValue)
+                && (tolerance == 0 || !isWithinTolerance(value, referenceValue, tolerance));
     }
 
     /** Column of entry {@code e}, by binary search in the column starts (changes are few). */
@@ -771,7 +791,7 @@ public final class LuFactorization implements AutoCloseable {
         }
         int nnz = pattern.colStart[analysis.n];
         for (int e = 0; e < nnz; e++) {
-            if (Double.doubleToRawLongBits(values[e]) != Double.doubleToRawLongBits(referenceValues[e])) {
+            if (isChanged(values[e], referenceValues[e])) {
                 int c = columnOfEntry(pattern.colStart, e);
                 if (blockMark[analysis.slotOfColumn[c] >> shift] != stamp) {
                     throw new IllegalStateException("The caller change set misses column " + c + " (changed entry at row "
@@ -873,6 +893,23 @@ public final class LuFactorization implements AutoCloseable {
         factors.minPivot = minPivot;
         factors.maxL = maxL;
         factors.swaps = swaps;
+    }
+
+    /**
+     * Makes the next factorization compute fresh scale factors, so that it depends only on its values, not on the
+     * factorizations before it (which otherwise give their scale factors to the next factorizations of the same map,
+     * along a Newton-Raphson sequence).
+     */
+    public void resetScaling() {
+        scaled = false;
+    }
+
+    /**
+     * Returns whether a reference factorization ({@link #factorizeReference}) exists for the given entry map, so that
+     * {@link #factorizePartial} with this map can be partial.
+     */
+    public boolean hasReference(EntryMap map) {
+        return referenceMap != null && referenceMap == map;
     }
 
     /**

@@ -8,9 +8,14 @@
 package com.powsybl.openloadflow.util.lu;
 
 import com.powsybl.openloadflow.lu.BlockStructure;
+import com.powsybl.openloadflow.lu.LuCounters;
 import org.mockito.Mockito;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.ToLongFunction;
 
 /**
  * Block LU matrix factory counting the symbolic analyses (LU decompositions of a matrix) and the matrices created, for
@@ -25,6 +30,8 @@ public class CountingBlockLuMatrixFactory extends BlockLuMatrixFactory {
 
     private final AtomicInteger matrices = new AtomicInteger();
 
+    private final List<StructuredLuDecomposition> decompositions = Collections.synchronizedList(new ArrayList<>());
+
     private BlockLuMatrix count(BlockLuMatrix matrix) {
         matrices.incrementAndGet();
         BlockLuMatrix spy = Mockito.mock(BlockLuMatrix.class, Mockito.withSettings()
@@ -33,7 +40,9 @@ public class CountingBlockLuMatrixFactory extends BlockLuMatrixFactory {
                 .stubOnly());
         Mockito.doAnswer(invocation -> {
             analyses.incrementAndGet();
-            return invocation.callRealMethod();
+            StructuredLuDecomposition lu = (StructuredLuDecomposition) invocation.callRealMethod();
+            decompositions.add(lu);
+            return lu;
         }).when(spy).decomposeLU();
         return spy;
     }
@@ -53,6 +62,15 @@ public class CountingBlockLuMatrixFactory extends BlockLuMatrixFactory {
      */
     public int getAnalyses() {
         return analyses.get();
+    }
+
+    /**
+     * Sum of a counter over all the decompositions created.
+     */
+    public long sumCounters(ToLongFunction<LuCounters> counter) {
+        synchronized (decompositions) {
+            return decompositions.stream().mapToLong(lu -> counter.applyAsLong(lu.getCounters())).sum();
+        }
     }
 
     /**

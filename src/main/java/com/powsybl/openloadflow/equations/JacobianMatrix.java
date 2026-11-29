@@ -157,6 +157,14 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private LayoutMismatch layoutMismatch; // why the current structure is not mapped onto the reference one, null if it is or if not tried
 
+    /**
+     * Matrix of a mapped structure whose derivatives are not all elements of the reference matrix, in the physical
+     * numbering of the reference structure (C3), with its pattern and the element index of each entry number (the
+     * derivatives, numbered as the equations keep them, then the unit pivots of the dead slots).
+     */
+    private record RemappedMatrix(Matrix matrix, int[] columnStart, int[] rows, int[] elementIndexes) {
+    }
+
     // Equations taking the place of others (C3, decomposition implementing StructuredLuDecomposition only). An equation
     // absent from the reference structure can be mapped onto the column (slot) of a reference equation naturally
     // paired with the same variable, if that equation is not in the current structure: the reactive power balance of a
@@ -167,9 +175,16 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     // factorizes without a new symbolic analysis (StructuredLuDecomposition.useMatrix). The same applies to any mapped
     // structure with a derivative outside the reference matrix. With other decompositions (KLU), such structures are
     // built and decomposed as new ones, as before.
-    private Matrix remappedMatrix; // matrix of the current mapped structure when it is not the reference one, or null
+    private RemappedMatrix remapped; // matrix of the current mapped structure when it is not the reference one, or null
 
-    private int[] remappedElementIndexes; // element index in remappedMatrix of each derivative (the equations keep its number)
+    // the remapped matrix of the structure current when the reference factorization was captured (the base state of an
+    // analysis whose base load flow switched buses, PV/PQ), reused for the mapped structures that follow whose entries
+    // are in its pattern (the base state restored, buses lost), so that they are factorized relative to the reference
+    // factorization (StructuredLuDecomposition.factorizeReference)
+    private RemappedMatrix referenceRemapped;
+
+    // a reference factorization to capture at the next update (structure invalid when it was asked for)
+    private boolean referenceFactorizationPending;
 
     private double[] workVector; // physical right-hand side of vector solves, reused
 
@@ -562,8 +577,8 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      * @return the matrix given to the LU decomposition: the solver matrix of the layout if any, else the model matrix
      */
     private Matrix getLuMatrix() {
-        if (remappedMatrix != null) {
-            return remappedMatrix;
+        if (remapped != null) {
+            return remapped.matrix();
         }
         return layout != null ? layout.getSolverMatrix() : matrix;
     }
@@ -595,6 +610,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         referenceStructure = null;
         referenceModelElementIndexes = null;
         referenceSolverLayout = null;
+        referenceRemapped = null;
     }
 
     /**
@@ -650,8 +666,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         mapped = false;
         mapping = null;
         layoutMismatch = null;
-        remappedMatrix = null;
-        remappedElementIndexes = null;
+        remapped = null;
 
         // a reference chosen while the structure was invalid has to be the structure built now, not a mapped one
         if (preserveStructure && referenceStructure != null && !nextStructureIsReference) {
@@ -957,15 +972,34 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 return LayoutMismatch.OUTSIDE_ANALYSIS;
             }
         }
-        BlockLuMatrix newMatrix = blockLuMatrixFactory.create(recorder.columnStart, recorder.sortedRows, recorder.sortedValues,
-                referenceBlockLuMatrix.getBlockStructure());
-        if (!((StructuredLuDecomposition) referenceLu).useMatrix(newMatrix)) {
+        int entryCount = recorder.columnStart[size];
+        int[] referencePositions = referenceRemapped != null ? recorder.locateIn(referenceRemapped.columnStart(), referenceRemapped.rows()) : null;
+        RemappedMatrix newRemapped;
+        if (referencePositions != null) {
+            // inside the pattern of the remapped matrix of the reference factorization (e.g. the base state restored
+            // after a contingency, or with a lost bus): that matrix is reused, the other entries being zero, so that
+            // the factorization can be relative to the reference. The derivatives may be numbered differently (the
+            // order of the equations in the index may have changed)
+            for (int k = 0; k < elementIndexes.length; k++) {
+                elementIndexes[k] = referencePositions[elementIndexes[k]];
+            }
+            newRemapped = new RemappedMatrix(referenceRemapped.matrix(), referenceRemapped.columnStart(), referenceRemapped.rows(), elementIndexes);
+            Matrix m = newRemapped.matrix();
+            m.reset();
+            for (int e = 0; e < entryCount; e++) {
+                m.addAtIndex(referencePositions[e], recorder.sortedValues[e]);
+            }
+        } else {
+            BlockLuMatrix newMatrix = blockLuMatrixFactory.create(recorder.columnStart, recorder.sortedRows, recorder.sortedValues,
+                    referenceBlockLuMatrix.getBlockStructure());
+            newRemapped = new RemappedMatrix(newMatrix, recorder.columnStart, Arrays.copyOf(recorder.sortedRows, entryCount), elementIndexes);
+        }
+        if (!((StructuredLuDecomposition) referenceLu).useMatrix(newRemapped.matrix())) {
             return LayoutMismatch.OUTSIDE_ANALYSIS;
         }
         useReferenceAsCurrent(null);
         mapped = true;
-        remappedMatrix = newMatrix;
-        remappedElementIndexes = Arrays.copyOf(elementIndexes, derivativeCount);
+        remapped = newRemapped;
         mapping = new LayoutMapping(size, columnMap, rowMap, deadColumns, deadRows, Arrays.copyOfRange(elementIndexes, derivativeCount, recorder.count));
         return null;
     }
@@ -1061,6 +1095,24 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             }
             columnStart[size] = sortedCount;
             return elementIndexes;
+        }
+
+        /**
+         * @return the position of each sorted entry in a pattern of the same order (compressed sparse columns, rows
+         * sorted in each column), or null if an entry is not in it
+         */
+        private int[] locateIn(int[] otherColumnStart, int[] otherRows) {
+            int[] positions = new int[columnStart[size]];
+            for (int column = 0; column < size; column++) {
+                for (int e = columnStart[column]; e < columnStart[column + 1]; e++) {
+                    int position = Arrays.binarySearch(otherRows, otherColumnStart[column], otherColumnStart[column + 1], sortedRows[e]);
+                    if (position < 0) {
+                        return null;
+                    }
+                    positions[e] = position;
+                }
+            }
+            return positions;
         }
 
         /**
@@ -1186,6 +1238,10 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      * {@link StructuredLuDecomposition}, the mapped structure is kept instead (no new symbolic analysis): the reference
      * structure stays the one already built, which depends only on the equation system it was built from, not on the
      * structures that followed it, so that mapped structures only depend on the state chosen too.
+     * <p>
+     * With a {@link StructuredLuDecomposition}, the current values are also factorized as the reference of the
+     * factorizations after a change of values and zeros (contingencies), which are then partial: now if the structure
+     * has not changed (the derivatives being evaluated if needed), otherwise at the next update.
      */
     public void useCurrentStructureAsReference() {
         if (status == Status.STRUCTURE_INVALID) {
@@ -1205,6 +1261,46 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             releaseReference();
             currentIsReference = true;
         }
+        captureReferenceFactorization();
+    }
+
+    /**
+     * With a {@link StructuredLuDecomposition}, factorizes the current values as the reference of the factorizations
+     * after a change of values and zeros (contingencies), which are then partial (design decision D52): the
+     * derivatives are evaluated and factorized now if the structure has not changed, otherwise at the next update.
+     * Other decompositions are not affected.
+     */
+    private void captureReferenceFactorization() {
+        if (status == Status.STRUCTURE_INVALID || lu == null) {
+            // the decomposition of the next structure built (or of the current one, not decomposed yet)
+            referenceFactorizationPending = true;
+            return;
+        }
+        if (lu instanceof StructuredLuDecomposition structuredLu) {
+            if (status != Status.VALID) {
+                updateDer();
+            }
+            try {
+                factorizeReference(structuredLu);
+            } catch (MatrixException e) {
+                // no reference: the next update factorizes the values again, and reports the failure if it persists
+                LOGGER.debug("Reference factorization failed: {}", e.getMessage());
+            }
+        }
+    }
+
+    private void factorizeReference(StructuredLuDecomposition structuredLu) {
+        referenceFactorizationPending = false;
+        referenceRemapped = null;
+        try {
+            structuredLu.factorizeReference();
+        } catch (MatrixException e) {
+            // no valid factorization: the next update factorizes the values again
+            status = Status.VALUES_INVALID;
+            throw e;
+        }
+        status = Status.VALID;
+        referenceRemapped = remapped;
     }
 
     protected void updateDer() {
@@ -1214,8 +1310,8 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             // the equations keep the element indexes of the matrix of the reference structure, filled directly
             Matrix m = getLuMatrix();
             m.reset();
-            if (remappedElementIndexes != null) {
-                int[] elementIndexes = remappedElementIndexes;
+            if (remapped != null) {
+                int[] elementIndexes = remapped.elementIndexes();
                 forEachDerivative((derivative, value) -> m.addAtIndex(elementIndexes[derivative], value));
             } else {
                 forEachDerivative(m::addAtIndex);
@@ -1376,6 +1472,11 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             lu = m.decomposeLU();
 
             LOGGER.debug(PERFORMANCE_MARKER, "LU decomposition done in {} us", stopwatch.elapsed(TimeUnit.MICROSECONDS));
+        }
+        if (referenceFactorizationPending && lu instanceof StructuredLuDecomposition structuredLu) {
+            // asked for while the structure was invalid: the values just factorized become the reference (a failure is
+            // reported as by any factorization)
+            factorizeReference(structuredLu);
         }
         return lu;
     }
@@ -1552,8 +1653,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         nextStructureIsReference = false;
         mapped = false;
         mapping = null;
-        remappedMatrix = null;
-        remappedElementIndexes = null;
+        remapped = null;
+        referenceRemapped = null;
+        referenceFactorizationPending = false;
         workVector = null;
         workBuffer = null;
         clearLu();

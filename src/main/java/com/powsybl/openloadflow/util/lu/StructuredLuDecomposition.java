@@ -9,6 +9,7 @@ package com.powsybl.openloadflow.util.lu;
 
 import com.powsybl.math.matrix.LUDecomposition;
 import com.powsybl.math.matrix.Matrix;
+import com.powsybl.openloadflow.lu.LuCounters;
 
 /**
  * LU decomposition with operations that use the structure of the matrix beyond the {@link LUDecomposition} contract,
@@ -31,4 +32,19 @@ public interface StructuredLuDecomposition extends LUDecomposition {
      * is then unchanged)
      */
     boolean useMatrix(Matrix matrix);
+
+    /**
+     * Factorizes the current values of the current matrix, and keeps this factorization as the reference of the next
+     * ones: from now on, {@link #update(boolean) update(false)} of this matrix (values and zeros changed, e.g. by a
+     * contingency) recomputes only the parts of the factors that depend on changed values (design decision D52). Meant
+     * for the base state of a security or sensitivity analysis, from which every contingency starts.
+     *
+     * @throws com.powsybl.math.matrix.MatrixException as {@link #update(boolean)}; there is then no reference
+     */
+    void factorizeReference();
+
+    /**
+     * Returns the operation counters of the decomposition (factorizations by kind, solves, refinements).
+     */
+    LuCounters getCounters();
 }

@@ -1,0 +1,298 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow.lu;
+
+/**
+ * 2x2 block kernel ({@code s = 2}): left-looking sparse block LU with static block pivots and partial pivoting inside
+ * each diagonal block (decisions D16-D20 of the design). Blocks are stored column-major: entries {@code (0, 0)},
+ * {@code (1, 0)}, {@code (0, 1)}, {@code (1, 1)} at offsets 0 to 3.
+ * <p>
+ * The elimination is the one of {@link Block1Kernel} with 2x2 blocks: {@code U(k, j) = X_k},
+ * {@code X_i -= L(i, k) U(k, j)}, then the diagonal block {@code D_j = X_j} is factorized and
+ * {@code L(i, j) = X_i D_j^-1}. {@code L} and {@code D U} do not depend on how {@code D_j} is factorized (block LU
+ * factors are unique for a given block order); pivoting inside {@code D_j} only makes the application of
+ * {@code D_j^-1} backward stable and handles a zero diagonal entry of the block (e.g. a PV bus block
+ * {@code [dP/dtheta dP/dV; 0 1]} in some orientations).
+ * <p>
+ * Factorization of {@code D_j}: the pivot row {@code p} of the first column is the row of larger scaled magnitude
+ * {@code |r_i d_i0|} (the column factor is common), so that {@code P D_j = [1 0; m 1] [a b; 0 u]} with
+ * {@code |m| <= r_p / r_q}. Stored per block: {@code m}, {@code b}, {@code 1/a}, {@code 1/u} and {@code p}, so that
+ * solves do not divide. The swap is applied by indexing with {@code p} rather than by a branch, since swaps are
+ * unpredictable (up to a third of the blocks on stressed cases).
+ * <p>
+ * Indicators and perturbation work as in {@link Block1Kernel}, with one scale factor per scalar row and column of each
+ * block.
+ *
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+final class Block2Kernel implements NumericKernel {
+
+    @Override
+    public int factorize(Factors f, EntryMap map, double[] values, double perturbationThreshold, boolean perturbation) {
+        final Symbolic sym = f.symbolic;
+        final int nb = sym.blockCount;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final int[] uColStart = sym.uColStart;
+        final int[] uColBlock = sym.uColBlock;
+        final int[] uColPos = sym.uColPos;
+        final int[] colEntryStart = map.colEntryStart;
+        final int[] entry = map.entry;
+        final int[] dest = map.dest;
+        final int[] padStart = map.padStart;
+        final int[] padDest = map.padDest;
+        final double[] x = f.work;
+        final double[] lx = f.lx;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        final int[] dPiv = f.dPiv;
+        final double[] rs = f.rowScale;
+        final double[] cs = f.colScale;
+        final double[] colMaxU = f.colMaxU;
+        double minPivot = Double.POSITIVE_INFINITY;
+        double maxL = 0;
+        int swaps = 0;
+        double acc = 0;
+        f.perturbed = 0;
+        for (int j = 0; j < nb; j++) {
+            for (int q = colEntryStart[j]; q < colEntryStart[j + 1]; q++) {
+                x[dest[q]] += values[entry[q]];
+            }
+            for (int q = padStart[j]; q < padStart[j + 1]; q++) {
+                x[padDest[q]] += 1;
+            }
+            final double c0 = cs[2 * j];
+            final double c1 = cs[2 * j + 1];
+            double uMax0 = 0;
+            double uMax1 = 0;
+            for (int q = uColStart[j]; q < uColStart[j + 1]; q++) {
+                final int k = uColBlock[q];
+                final int xk = 4 * k;
+                final double u0 = x[xk];
+                final double u1 = x[xk + 1];
+                final double u2 = x[xk + 2];
+                final double u3 = x[xk + 3];
+                x[xk] = 0;
+                x[xk + 1] = 0;
+                x[xk + 2] = 0;
+                x[xk + 3] = 0;
+                final int uo = 4 * uColPos[q];
+                ux[uo] = u0;
+                ux[uo + 1] = u1;
+                ux[uo + 2] = u2;
+                ux[uo + 3] = u3;
+                acc += 0 * (u0 + u1 + u2 + u3);
+                final double rk0 = rs[2 * k];
+                final double rk1 = rs[2 * k + 1];
+                uMax0 = Math.max(uMax0, Math.max(Math.abs(u0) * rk0, Math.abs(u1) * rk1) * c0);
+                uMax1 = Math.max(uMax1, Math.max(Math.abs(u2) * rk0, Math.abs(u3) * rk1) * c1);
+                for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
+                    final int xi = 4 * lBlockRow[p];
+                    final int l = 4 * p;
+                    final double l0 = lx[l];
+                    final double l1 = lx[l + 1];
+                    final double l2 = lx[l + 2];
+                    final double l3 = lx[l + 3];
+                    x[xi] -= l0 * u0 + l2 * u1;
+                    x[xi + 1] -= l1 * u0 + l3 * u1;
+                    x[xi + 2] -= l0 * u2 + l2 * u3;
+                    x[xi + 3] -= l1 * u2 + l3 * u3;
+                }
+            }
+            // diagonal block: pivot row p of the first column, other row q
+            final int xj = 4 * j;
+            final double r0 = rs[2 * j];
+            final double r1 = rs[2 * j + 1];
+            final int p = Math.abs(x[xj + 1]) * r1 > Math.abs(x[xj]) * r0 ? 1 : 0;
+            final int q = 1 - p;
+            final double rp = p == 0 ? r0 : r1;
+            final double rq = p == 0 ? r1 : r0;
+            double a = x[xj + p];
+            final double b = x[xj + 2 + p];
+            final double c = x[xj + q];
+            final double dd = x[xj + 2 + q];
+            x[xj] = 0;
+            x[xj + 1] = 0;
+            x[xj + 2] = 0;
+            x[xj + 3] = 0;
+            if (!Double.isFinite(a)) {
+                f.failedBlock = j;
+                return Factors.NON_FINITE;
+            }
+            final double scaleA = rp * c0;
+            final double scaledA = Math.abs(a) * scaleA;
+            if (scaledA < perturbationThreshold) {
+                if (!perturbation) {
+                    f.failedBlock = j;
+                    return Factors.TINY_PIVOT;
+                }
+                final double perturbedA = (a < 0 ? -perturbationThreshold : perturbationThreshold) / scaleA;
+                f.perturbed++;
+                a = perturbedA;
+            }
+            final double m = c / a;
+            double u = dd - m * b;
+            if (!Double.isFinite(u)) {
+                f.failedBlock = j;
+                return Factors.NON_FINITE;
+            }
+            final double scaleU = rq * c1;
+            final double scaledU = Math.abs(u) * scaleU;
+            if (scaledU < perturbationThreshold) {
+                if (!perturbation) {
+                    f.failedBlock = j;
+                    return Factors.TINY_PIVOT;
+                }
+                final double perturbedU = (u < 0 ? -perturbationThreshold : perturbationThreshold) / scaleU;
+                f.perturbed++;
+                u = perturbedU;
+            }
+            minPivot = Math.min(minPivot, Math.min(scaledA, scaledU));
+            swaps += p;
+            colMaxU[2 * j] = Math.max(uMax0, Math.abs(a) * scaleA);
+            colMaxU[2 * j + 1] = Math.max(uMax1, Math.max(Math.abs(b) * rp, Math.abs(u) * rq) * c1);
+            final double invA = 1 / a;
+            final double invU = 1 / u;
+            d[xj] = m;
+            d[xj + 1] = b;
+            d[xj + 2] = invA;
+            d[xj + 3] = invU;
+            dPiv[j] = p;
+            acc += 0 * (m + b);
+            // L(i, j) = X_i D_j^-1 = ((X_i U_D^-1) L_D^-1) P: columns of the result are swapped back by indexing with p
+            final double invR0 = 1 / r0;
+            final double invR1 = 1 / r1;
+            final int op = 2 * p;
+            final int oq = 2 * q;
+            for (int t = lColStart[j]; t < lColStart[j + 1]; t++) {
+                final int i = lBlockRow[t];
+                final int xi = 4 * i;
+                final double y0 = x[xi] * invA;
+                final double y1 = x[xi + 1] * invA;
+                final double y2 = (x[xi + 2] - y0 * b) * invU;
+                final double y3 = (x[xi + 3] - y1 * b) * invU;
+                x[xi] = 0;
+                x[xi + 1] = 0;
+                x[xi + 2] = 0;
+                x[xi + 3] = 0;
+                final int l = 4 * t;
+                lx[l + op] = y0 - m * y2;
+                lx[l + op + 1] = y1 - m * y3;
+                lx[l + oq] = y2;
+                lx[l + oq + 1] = y3;
+                final double l0 = lx[l];
+                final double l1 = lx[l + 1];
+                final double l2 = lx[l + 2];
+                final double l3 = lx[l + 3];
+                acc += 0 * (l0 + l1 + l2 + l3);
+                final double ri0 = rs[2 * i];
+                final double ri1 = rs[2 * i + 1];
+                maxL = Math.max(maxL, Math.max(Math.max(Math.abs(l0) * ri0, Math.abs(l1) * ri1) * invR0,
+                        Math.max(Math.abs(l2) * ri0, Math.abs(l3) * ri1) * invR1));
+            }
+        }
+        f.minPivot = minPivot;
+        f.maxL = maxL;
+        f.swaps = swaps;
+        if (Double.isNaN(acc)) {
+            f.failedBlock = -1;
+            return Factors.NON_FINITE;
+        }
+        return Factors.OK;
+    }
+
+    @Override
+    public void solve(Factors f, double[] y) {
+        final Symbolic sym = f.symbolic;
+        final int nb = sym.blockCount;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] lx = f.lx;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        final int[] dPiv = f.dPiv;
+        // forward L y = b, axpy over the block columns of L
+        for (int j = 0; j < nb; j++) {
+            final double y0 = y[2 * j];
+            final double y1 = y[2 * j + 1];
+            for (int t = lColStart[j]; t < lColStart[j + 1]; t++) {
+                final int i = 2 * lBlockRow[t];
+                final int l = 4 * t;
+                y[i] -= lx[l] * y0 + lx[l + 2] * y1;
+                y[i + 1] -= lx[l + 1] * y0 + lx[l + 3] * y1;
+            }
+        }
+        // backward (D U) x = y: dot products over the block rows of D U, then D_k^-1 through its pivoted LU
+        for (int k = nb - 1; k >= 0; k--) {
+            double t0 = y[2 * k];
+            double t1 = y[2 * k + 1];
+            for (int t = lColStart[k]; t < lColStart[k + 1]; t++) {
+                final int i = 2 * lBlockRow[t];
+                final int u = 4 * t;
+                final double z0 = y[i];
+                final double z1 = y[i + 1];
+                t0 -= ux[u] * z0 + ux[u + 2] * z1;
+                t1 -= ux[u + 1] * z0 + ux[u + 3] * z1;
+            }
+            y[2 * k] = t0;
+            y[2 * k + 1] = t1;
+            final int o = 4 * k;
+            final int p = dPiv[k];
+            final double g0 = y[2 * k + p];
+            final double g1 = y[2 * k + 1 - p] - d[o] * g0;
+            final double z1 = g1 * d[o + 3];
+            y[2 * k] = (g0 - d[o + 1] * z1) * d[o + 2];
+            y[2 * k + 1] = z1;
+        }
+    }
+
+    @Override
+    public void solveTransposed(Factors f, double[] y) {
+        final Symbolic sym = f.symbolic;
+        final int nb = sym.blockCount;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] lx = f.lx;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        final int[] dPiv = f.dPiv;
+        // forward (D U)^T w = b: w_k = D_k^-T y_k, then axpy with U(k, j)^T over the block row k of D U
+        for (int k = 0; k < nb; k++) {
+            final int o = 4 * k;
+            final double g0 = y[2 * k] * d[o + 2];
+            final double h1 = (y[2 * k + 1] - d[o + 1] * g0) * d[o + 3];
+            final double h0 = g0 - d[o] * h1;
+            final int p = dPiv[k];
+            y[2 * k + p] = h0;
+            y[2 * k + 1 - p] = h1;
+            final double w0 = y[2 * k];
+            final double w1 = y[2 * k + 1];
+            for (int t = lColStart[k]; t < lColStart[k + 1]; t++) {
+                final int i = 2 * lBlockRow[t];
+                final int u = 4 * t;
+                y[i] -= ux[u] * w0 + ux[u + 1] * w1;
+                y[i + 1] -= ux[u + 2] * w0 + ux[u + 3] * w1;
+            }
+        }
+        // backward L^T x = w, dot products with L(i, j)^T over the block columns of L
+        for (int j = nb - 1; j >= 0; j--) {
+            double t0 = y[2 * j];
+            double t1 = y[2 * j + 1];
+            for (int t = lColStart[j]; t < lColStart[j + 1]; t++) {
+                final int i = 2 * lBlockRow[t];
+                final int l = 4 * t;
+                final double z0 = y[i];
+                final double z1 = y[i + 1];
+                t0 -= lx[l] * z0 + lx[l + 1] * z1;
+                t1 -= lx[l + 2] * z0 + lx[l + 3] * z1;
+            }
+            y[2 * j] = t0;
+            y[2 * j + 1] = t1;
+        }
+    }
+}

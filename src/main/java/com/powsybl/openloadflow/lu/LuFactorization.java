@@ -58,10 +58,7 @@ public final class LuFactorization implements AutoCloseable {
     LuFactorization(LuAnalysis analysis) {
         this.analysis = analysis;
         this.options = analysis.options;
-        if (analysis.s != 1) {
-            throw new UnsupportedOperationException("The 2x2 block kernel is not available yet: use LuOptions.KernelSelection.SCALAR");
-        }
-        this.kernel = new Block1Kernel();
+        this.kernel = analysis.s == 2 ? new Block2Kernel() : new Block1Kernel();
         this.factors = new Factors(analysis.symbolic, analysis.s);
         this.y = new double[analysis.s * analysis.blockCount];
         this.rowMax = new double[analysis.n];

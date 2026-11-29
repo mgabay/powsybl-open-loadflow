@@ -56,7 +56,9 @@
  *     perturbed).</li>
  *     <li>A pivot whose scaled magnitude is below 1.5e-8 (about the square root of the machine epsilon) is perturbed to
  *     that magnitude (static pivoting, Li and Demmel), and the perturbation is corrected exactly in every solve by the
- *     Sherman-Morrison-Woodbury formula (up to 8 perturbed pivots; beyond, refinement corrects what it can). Real data
+ *     Sherman-Morrison-Woodbury formula (up to 8 perturbed pivots; beyond, refinement corrects the perturbations, and
+ *     the matrix is reported singular when the refinement of the singularity check does not converge, which can also
+ *     happen to a regular matrix with that many bad static pivots and a slow refinement). Real data
  *     never needed it (smallest scaled pivot 1.1e-5); synthetic matrices with badly scaled rows and columns or a
  *     singular leading block do.</li>
  *     <li>Singularity: when a pivot was perturbed or the smallest scaled pivot is below 1e-8, the matrix is reported

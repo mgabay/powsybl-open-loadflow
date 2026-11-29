@@ -90,6 +90,7 @@ final class Block1Kernel implements NumericKernel {
             colMaxU[j] = Math.max(uMax, Math.abs(pivot) * scale);
             final double inv = 1 / pivot;
             d[j] = inv;
+            acc += 0 * inv; // the reciprocal of a subnormal pivot overflows
             final double invRj = 1 / rs[j];
             for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
                 final int i = lBlockRow[p];

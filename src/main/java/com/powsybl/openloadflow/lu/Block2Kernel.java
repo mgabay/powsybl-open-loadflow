@@ -167,7 +167,7 @@ final class Block2Kernel implements NumericKernel {
             d[xj + 2] = invA;
             d[xj + 3] = invU;
             dPiv[j] = p;
-            acc += 0 * (m + b);
+            acc += 0 * (m + b + invA + invU); // reciprocals of subnormal pivots overflow
             // L(i, j) = X_i D_j^-1 = ((X_i U_D^-1) L_D^-1) P: columns of the result are swapped back by indexing with p
             final double invR0 = 1 / r0;
             final double invR1 = 1 / r1;

@@ -28,7 +28,8 @@ import java.util.Objects;
  *     2, or the step budget is spent;</li>
  *     <li>a pivot whose scaled magnitude is below {@link LuOptions#perturbationThreshold()} is perturbed (static
  *     pivoting), and the perturbation is corrected exactly in every solve by the Sherman-Morrison-Woodbury formula
- *     ({@link LowRankCorrection}, up to {@value LowRankCorrection#MAX_RANK} perturbed pivots);</li>
+ *     ({@link LowRankCorrection}, up to {@value LowRankCorrection#MAX_RANK} perturbed pivots; beyond, refinement corrects
+ *     them and the matrix is reported singular if the refinement of the singularity check does not converge);</li>
  *     <li>when a pivot was perturbed or the smallest scaled pivot is below {@link LuOptions#singularPivotThreshold()},
  *     the 1-norm condition number of the scaled matrix is estimated with these corrected solves, and the matrix is
  *     reported singular above {@link LuOptions#singularConditionThreshold()}, or when the correction itself is
@@ -192,7 +193,22 @@ public final class LuFactorization implements AutoCloseable {
         if (check) {
             // tiny or perturbed pivot: singular, or a bad static pivot of a regular matrix that refinement corrects
             // (requirement R46); the backward error cannot tell them apart, the condition number can
+            // the estimate's refined solves are the only ones between the two reads of the failure counter
+            long failuresBefore = counters.refinementFailures;
             conditionEstimate = estimateCondition(snapshot);
+            if (factors.perturbed > LowRankCorrection.MAX_RANK && counters.refinementFailures > failuresBefore) {
+                // beyond the correction's rank, the solves are those of the perturbed matrix: the estimate then
+                // measures it rather than the matrix, and only the refinement of the estimate's solves can show that
+                // the perturbations cannot be corrected (exactly singular matrices); without a robust fallback
+                // factorization, report the matrix singular rather than return inaccurate solves (requirement R47).
+                // Limit: a regular matrix with more than 8 bad static pivots whose refinement converges more slowly
+                // than its budget is reported singular too, until the threshold-pivoting fallback exists. Otherwise
+                // (no or correctable perturbations) the condition estimate decides.
+                fail(start);
+                throw new SingularMatrixException("Singular matrix: " + factors.perturbed + " perturbed pivots (more than "
+                        + LowRankCorrection.MAX_RANK + " corrected) and refinement does not converge (smallest scaled pivot "
+                        + factors.minPivot + ")");
+            }
             if (!(conditionEstimate <= options.singularConditionThreshold())) {
                 fail(start);
                 throw new SingularMatrixException("Singular matrix: estimated condition number " + conditionEstimate

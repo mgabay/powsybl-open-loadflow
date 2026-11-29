@@ -325,34 +325,60 @@ class AccuracyControlTest {
     }
 
     @Test
-    void beyondTheRankCapRefinementIsLeft() {
-        // 9 independent exactly singular AC Jacobians (lost angle reference) on the diagonal: 9 perturbed pivots, above
-        // the correction's rank cap; the perturbed factors are then used as they are, the condition estimate sees the
-        // perturbed matrix (the limitation the correction removes), and the failing refinement is counted
+    void beyondTheRankCap() {
+        // 9 and 12 independent copies of an exactly singular AC Jacobian (lost angle reference) on the diagonal: one
+        // perturbed pivot each, above the correction's rank cap. The perturbed factors are used as they are, the
+        // condition estimate then sees the perturbed matrix (about 1e11), but the refinement of its solves does not
+        // converge: reported singular. With the cap reached by regular blocks, refinement converges and the matrix is
+        // regular.
         Random random = new Random(17);
-        int buses = 12;
-        int copies = LowRankCorrection.MAX_RANK + 1;
-        int n = 2 * buses * copies;
-        double[][] big = new double[n][n];
-        for (int k = 0; k < copies; k++) {
-            double[][] ac = SyntheticGrids.acJacobian(SyntheticGrids.randomGrid(random, buses, 4), random, 0, 1, new boolean[buses]);
-            for (int i = 0; i < 2 * buses; i++) {
-                System.arraycopy(ac[i], 0, big[k * 2 * buses + i], k * 2 * buses, 2 * buses);
+        for (int copies : new int[] {LowRankCorrection.MAX_RANK + 1, 12}) {
+            double[][] big = blockDiagonal(random, copies, 0);
+            CscMatrix m = SyntheticGrids.sparse(big);
+            LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(big.length / 2), LuOptions.DEFAULT);
+            try (LuFactorization f = a.newFactorization()) {
+                SingularMatrixException e = assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), m.values()));
+                assertTrue(e.getMessage().contains("refinement does not converge"), e.getMessage());
             }
         }
+        // regular Jacobians whose leaf blocks of the elimination tree (pivot block = original block) are all made
+        // exactly singular: more than 8 bad static pivots of a regular matrix, refinement converges, regular and R41
+        double[][] big = blockDiagonal(random, 6, 1);
         CscMatrix m = SyntheticGrids.sparse(big);
-        LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(n / 2), LuOptions.builder().singularConditionThreshold(Double.MAX_VALUE).build());
-        try (LuFactorization f = a.newFactorization()) {
-            f.factorize(a.entryMap(), m.values());
-            assertEquals(copies, f.report().perturbedPivots());
-            double[] b = new double[n];
-            for (int i = 0; i < n; i++) {
-                b[i] = 1 + i;
+        BlockStructure blocks = SyntheticGrids.acBlocks(big.length / 2);
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), blocks, LuOptions.DEFAULT);
+        for (int j = 0; j < a.blockCount(); j++) {
+            int p = a.columnOfSlot[2 * j];
+            boolean leaf = a.symbolic.uColStart[j] == a.symbolic.uColStart[j + 1];
+            if (leaf && p % 24 != 0) { // not a slack block
+                big[p + 1][p + 1] = big[p + 1][p] * big[p][p + 1] / big[p][p];
             }
-            f.solveTransposed(b);
-            assertTrue(f.counters().getRefinedSolves() > 0);
-            assertTrue(f.counters().getRefinementFailures() > 0 || f.lastBackwardError() <= R41);
         }
+        CscMatrix bad = SyntheticGrids.sparse(big);
+        assertEquals(m.pattern().nonZeroCount(), bad.pattern().nonZeroCount());
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorize(a.entryMap(), bad.values());
+            assertTrue(f.report().perturbedPivots() > LowRankCorrection.MAX_RANK, "perturbed " + f.report().perturbedPivots());
+            assertTrue(solveAndCheck(f, big, random, true) <= R41);
+            assertTrue(solveAndCheck(f, big, random, false) <= R41);
+        }
+    }
+
+    /**
+     * Block-diagonal matrix of copies of 12-bus AC Jacobians (PQ buses only), with angle reference parameter
+     * {@code delta} (0: lost reference, singular; 1: regular).
+     */
+    private static double[][] blockDiagonal(Random random, int copies, double delta) {
+        int buses = 12;
+        int size = 2 * buses;
+        double[][] big = new double[size * copies][size * copies];
+        for (int k = 0; k < copies; k++) {
+            double[][] ac = SyntheticGrids.acJacobian(SyntheticGrids.randomGrid(random, buses, 4), random, delta, 1, new boolean[buses]);
+            for (int i = 0; i < size; i++) {
+                System.arraycopy(ac[i], 0, big[k * size + i], k * size, size);
+            }
+        }
+        return big;
     }
 
     @Test

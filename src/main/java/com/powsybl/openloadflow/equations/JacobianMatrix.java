@@ -40,7 +40,8 @@ import static com.powsybl.openloadflow.util.Markers.PERFORMANCE_MARKER;
  * With natural pairing (opt-in), the LU decomposition gets a permuted copy of the Jacobian with each equation paired on
  * the diagonal with the variable it naturally determines (see {@link JacobianSolverLayout}).
  * <p>
- * When the structure is preserved (opt-in), a structure made of a subset of the equations and variables of the
+ * When the structure is preserved (constructor flag, set for the AC Newton-Raphson Jacobian by the load flow parameter
+ * preserveJacobianStructure, on by default), a structure made of a subset of the equations and variables of the
  * reference structure is solved with the matrix and LU decomposition of the reference structure (see
  * {@link #JacobianMatrix(EquationSystem, MatrixFactory, boolean, boolean, boolean)}). With natural pairing, the matrix of
  * the reference structure is the one given to the LU decomposition, that is the permuted copy of its solver layout: a
@@ -131,7 +132,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private JacobianSolverLayout referenceSolverLayout;
 
-    // Structure preservation (opt-in). When the structure changes into a subset of the reference one (equations and
+    // Structure preservation (constructor flag). When the structure changes into a subset of the reference one (equations and
     // variables removed, for instance the ones of buses lost by a contingency, nothing added), the matrix of the
     // reference structure is kept as a physical layout: each remaining equation and variable keeps the column and row
     // it has in the reference structure, and each removed equation (dead column) is paired with a removed variable

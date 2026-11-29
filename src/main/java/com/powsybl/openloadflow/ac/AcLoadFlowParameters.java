@@ -46,7 +46,7 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
 
     public static final boolean FIX_VOLTAGE_TARGETS_DEFAULT_VALUE = false;
 
-    public static final boolean PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE = false;
+    public static final boolean PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE = true;
 
     static boolean vectorizedDefaultValue = true; // package-private value for test purpose (TODO : to remove)
 
@@ -221,7 +221,7 @@ public class AcLoadFlowParameters extends AbstractLoadFlowParameters<AcLoadFlowP
      * Whether the Newton-Raphson Jacobian matrix preserves its structure: a structure made of a subset of the equations
      * and variables of the reference structure (the converged base case in security and sensitivity analyses), such as
      * after the loss of buses, is solved with the matrix and LU decomposition of the reference structure, re-factorized
-     * without a new symbolic analysis. Ignored by the other AC solvers.
+     * without a new symbolic analysis. Ignored by the other AC solvers. Enabled by default.
      */
     public boolean isPreserveJacobianStructure() {
         return preserveJacobianStructure;

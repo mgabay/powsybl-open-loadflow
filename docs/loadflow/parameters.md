@@ -426,7 +426,7 @@ With the natural pairing (see [`jacobianNaturalPairing`](#jacobiannaturalpairing
 
 The structure is not preserved when an equation or a variable is added compared to the reference state (for instance a PV bus switching to PQ because of its reactive limits), when a derivative is not a term of the reference structure, or when the removed equations and variables cannot be paired: the matrix and its LU decomposition are then built from scratch, as when this parameter is disabled.
 
-The default value is `false`.
+The default value is `true`. Setting it to `false` builds a new matrix and LU decomposition at each structure change.
 
 (param-lf-state-vector-scaling-mode)=
 #### stateVectorScalingMode

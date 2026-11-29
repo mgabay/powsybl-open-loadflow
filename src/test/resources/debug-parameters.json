@@ -104,7 +104,7 @@
         "allowNonLinearShuntZeroSection" : true,
         "networkVariantPoolSize" : 20,
         "networkCacheScope" : null,
-        "preserveJacobianStructure" : false,
+        "preserveJacobianStructure" : true,
         "jacobianNaturalPairing" : "AUTO",
         "linearSolver" : "DEFAULT",
         "asymmetricalValueBasedSequencePairing" : false

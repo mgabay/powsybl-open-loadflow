@@ -1286,7 +1286,7 @@ public final class LuFactorization implements AutoCloseable {
     public void solveSparse(int[] rhsIndex, double[] rhsValue, int rhsCount, int[] outIndex, int outCount, double[] out, boolean transposed) {
         checkFactorized();
         checkSparseArguments(rhsIndex, rhsValue, 0, rhsCount, outIndex, outCount, out, outCount);
-        solveSparseColumn(rhsIndex, rhsValue, 0, rhsCount, outIndex, outCount, out, 0, transposed);
+        solveSparseColumn(rhsIndex, rhsValue, 0, rhsCount, outIndex, outCount, out, 0, transposed, -1);
     }
 
     /**
@@ -1315,8 +1315,11 @@ public final class LuFactorization implements AutoCloseable {
         int start = rhsColumns > 0 ? rhsStart[0] : 0;
         int end = rhsColumns > 0 ? rhsStart[rhsColumns] : 0;
         checkSparseArguments(rhsIndex, rhsValue, start, end, outIndex, outCount, out, (long) rhsColumns * outCount);
+        // the backward paths depend on the requested entries only: computed once for all the right-hand sides
+        int backwardCount = -1;
         for (int r = 0; r < rhsColumns; r++) {
-            solveSparseColumn(rhsIndex, rhsValue, rhsStart[r], rhsStart[r + 1], outIndex, outCount, out, r * outCount, transposed);
+            backwardCount = solveSparseColumn(rhsIndex, rhsValue, rhsStart[r], rhsStart[r + 1], outIndex, outCount, out, r * outCount, transposed,
+                    backwardCount);
         }
     }
 
@@ -1345,8 +1348,13 @@ public final class LuFactorization implements AutoCloseable {
         }
     }
 
-    private void solveSparseColumn(int[] rhsIndex, double[] rhsValue, int rhsFrom, int rhsTo, int[] outIndex, int outCount, double[] out,
-                                   int outOffset, boolean transposed) {
+    /**
+     * @param knownBackwardCount the number of backward path blocks already in {@link #backwardBlocks} for these requested
+     *                           entries, or -1 to compute them
+     * @return the number of backward path blocks in {@link #backwardBlocks}, -1 if the solve was dense
+     */
+    private int solveSparseColumn(int[] rhsIndex, double[] rhsValue, int rhsFrom, int rhsTo, int[] outIndex, int outCount, double[] out,
+                                  int outOffset, boolean transposed, int knownBackwardCount) {
         int n = analysis.n;
         LuOptions.AccuracyPolicy policy = options.accuracyPolicy();
         if (policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && refinementArmed || correctionActive
@@ -1364,7 +1372,7 @@ public final class LuFactorization implements AutoCloseable {
                 out[outOffset + k] = sparseDense[outIndex[k]];
             }
             counters.sparseSolves++;
-            return;
+            return -1;
         }
         long start = System.nanoTime();
         ensureSparseWorkspaces();
@@ -1374,7 +1382,7 @@ public final class LuFactorization implements AutoCloseable {
             sparseY[inSlot[rhsIndex[q]]] += rhsValue[q];
         }
         int forwardCount = treePaths(rhsIndex, rhsFrom, rhsTo, inSlot, forwardBlocks);
-        int backwardCount = treePaths(outIndex, 0, outCount, outSlot, backwardBlocks);
+        int backwardCount = knownBackwardCount >= 0 ? knownBackwardCount : treePaths(outIndex, 0, outCount, outSlot, backwardBlocks);
         if (transposed) {
             kernel.forwardDUT(factors, sparseY, forwardBlocks, forwardCount);
             kernel.backwardLT(factors, sparseY, backwardBlocks, backwardCount);
@@ -1397,6 +1405,7 @@ public final class LuFactorization implements AutoCloseable {
             counters.transposedSolves++;
         }
         counters.solveNanos += System.nanoTime() - start;
+        return backwardCount;
     }
 
     private void clearBlocks(int[] blocks, int count, int s) {

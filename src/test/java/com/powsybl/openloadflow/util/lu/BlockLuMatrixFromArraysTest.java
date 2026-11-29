@@ -326,6 +326,35 @@ class BlockLuMatrixFromArraysTest {
         assertArrayEquals(results[1], results[0], 0);
     }
 
+    /**
+     * Multiple right-hand sides in an array and sparse selected solves: the results of the dense solves; invalid
+     * arguments reported as {@link MatrixException}.
+     */
+    @Test
+    void testArrayAndSparseSolves() {
+        BlockLuMatrix matrix = create();
+        try (LUDecomposition lu = matrix.decomposeLU()) {
+            StructuredLuDecomposition structured = (StructuredLuDecomposition) lu;
+            double[] columns = {1, 0, 0, 0, 0, 2, 0, -1};
+            double[] first = {1, 0, 0, 0};
+            double[] second = {0, 2, 0, -1};
+            lu.solveTransposed(first);
+            lu.solveTransposed(second);
+            structured.solve(columns, 2, true);
+            assertArrayEquals(first, Arrays.copyOfRange(columns, 0, 4), 0);
+            assertArrayEquals(second, Arrays.copyOfRange(columns, 4, 8), 0);
+            structured.solve(new double[0], 0, true);
+            assertThrows(MatrixException.class, () -> structured.solve(new double[7], 2, false));
+            assertThrows(MatrixException.class, () -> structured.solve(new double[4], -1, false));
+
+            double[] out = new double[4];
+            structured.solveSparse(new int[] {0, 1, 3}, new int[] {0, 1, 3}, new double[] {1, 2, -1}, 2, new int[] {0, 3}, 2, out, true);
+            assertArrayEquals(new double[] {first[0], first[3], second[0], second[3]}, out, 0);
+            assertThrows(MatrixException.class, () -> structured.solveSparse(new int[] {0, 1}, new int[] {4}, new double[] {1}, 1, new int[] {0}, 1,
+                    new double[1], true));
+        }
+    }
+
     @Test
     void testInvalidArrays() {
         BlockLuMatrixFactory factory = new BlockLuMatrixFactory();

@@ -371,6 +371,34 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         }
     }
 
+    @Override
+    public void solve(double[] columns, int columnCount, boolean transposed) {
+        Objects.requireNonNull(columns);
+        checkUsable();
+        if (columnCount < 0 || columns.length < (long) columnCount * analysis.size()) {
+            throw new MatrixException("Right-hand side array of length " + columns.length + " for " + columnCount
+                    + " columns of order " + analysis.size());
+        }
+        if (columnCount > 0) {
+            factorization.solve(columns, columnCount, LuFactorization.RhsLayout.COLUMN_MAJOR, transposed);
+            checkAccuracy();
+        }
+    }
+
+    @Override
+    public void solveSparse(int[] rhsStart, int[] rhsIndex, double[] rhsValue, int rhsColumns, int[] outIndex, int outCount, double[] out,
+                            boolean transposed) {
+        checkUsable();
+        try {
+            factorization.solveSparse(rhsStart, rhsIndex, rhsValue, rhsColumns, outIndex, outCount, out, transposed);
+        } catch (IllegalArgumentException e) {
+            MatrixException exception = new MatrixException(e.getMessage());
+            exception.initCause(e);
+            throw exception;
+        }
+        checkAccuracy();
+    }
+
     /**
      * Failures are reported as {@link MatrixException}, as by the other decompositions of powsybl-core, rather than by
      * the solver's {@link IllegalStateException}: after a failed update the decomposition has no valid factorization

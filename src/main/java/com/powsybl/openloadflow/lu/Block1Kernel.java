@@ -184,4 +184,74 @@ final class Block1Kernel implements NumericKernel {
             y[j] = sum;
         }
     }
+
+    @Override
+    public void solvePanel(Factors f, double[] z, int w) {
+        final Symbolic sym = f.symbolic;
+        final int nb = sym.blockCount;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] lx = f.lx;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        for (int j = 0; j < nb; j++) {
+            final int jo = j * w;
+            for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
+                final int io = lBlockRow[p] * w;
+                final double l = lx[p];
+                for (int r = 0; r < w; r++) {
+                    z[io + r] -= l * z[jo + r];
+                }
+            }
+        }
+        for (int k = nb - 1; k >= 0; k--) {
+            final int ko = k * w;
+            for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
+                final int io = lBlockRow[p] * w;
+                final double u = ux[p];
+                for (int r = 0; r < w; r++) {
+                    z[ko + r] -= u * z[io + r];
+                }
+            }
+            final double dk = d[k];
+            for (int r = 0; r < w; r++) {
+                z[ko + r] *= dk;
+            }
+        }
+    }
+
+    @Override
+    public void solvePanelTransposed(Factors f, double[] z, int w) {
+        final Symbolic sym = f.symbolic;
+        final int nb = sym.blockCount;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] lx = f.lx;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        for (int k = 0; k < nb; k++) {
+            final int ko = k * w;
+            final double dk = d[k];
+            for (int r = 0; r < w; r++) {
+                z[ko + r] *= dk;
+            }
+            for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
+                final int io = lBlockRow[p] * w;
+                final double u = ux[p];
+                for (int r = 0; r < w; r++) {
+                    z[io + r] -= u * z[ko + r];
+                }
+            }
+        }
+        for (int j = nb - 1; j >= 0; j--) {
+            final int jo = j * w;
+            for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
+                final int io = lBlockRow[p] * w;
+                final double l = lx[p];
+                for (int r = 0; r < w; r++) {
+                    z[jo + r] -= l * z[io + r];
+                }
+            }
+        }
+    }
 }

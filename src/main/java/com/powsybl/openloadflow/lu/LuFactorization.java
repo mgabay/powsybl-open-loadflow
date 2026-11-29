@@ -43,6 +43,16 @@ import java.util.Objects;
  */
 public final class LuFactorization implements AutoCloseable {
 
+    /**
+     * Layout of several right-hand sides of length {@code n} in one array.
+     */
+    public enum RhsLayout {
+        /** Right-hand side {@code c} at {@code c * n .. c * n + n - 1}. */
+        COLUMN_MAJOR,
+        /** Entry {@code i} of the {@code columns} right-hand sides at {@code i * columns .. i * columns + columns - 1}. */
+        INTERLEAVED
+    }
+
     /** Backward error at which refinement stops: 4 machine epsilons, the attainable accuracy of a double residual. */
     static final double REFINEMENT_TARGET = 4 * 0x1.0p-52;
 
@@ -105,6 +115,10 @@ public final class LuFactorization implements AutoCloseable {
     private int[] forwardBlocks;
     private int[] backwardBlocks;
     private double[] sparseDense;
+
+    // multiple right-hand side workspaces, allocated at first use: interleaved panel and one column
+    private double[] panel;
+    private double[] column;
 
     private boolean scaled;
 
@@ -377,6 +391,117 @@ public final class LuFactorization implements AutoCloseable {
             kernel.solveTransposed(factors, v);
         } else {
             kernel.solve(factors, v);
+        }
+    }
+
+    /**
+     * Solves {@code A X = B} (or {@code A^T X = B}) in place for several dense right-hand sides (decision D30 of the
+     * design). They are solved by panels of {@link LuOptions#panelWidth()} columns gathered into an interleaved
+     * workspace, so that the factors are read once per panel; each column goes through the operations of
+     * {@link #solve(double[])} in the same order, so the results are bitwise those of single solves (also when the
+     * factorization armed refinement, or with perturbed pivots, where the columns are solved one by one).
+     *
+     * @param b the right-hand sides on entry, the solutions on exit, at least {@code columns * n} values
+     * @param columns number of right-hand sides
+     * @param layout layout of {@code b}
+     * @param transposed whether to solve with {@code A^T}
+     * @throws IllegalStateException if there is no valid factorization
+     * @throws IllegalArgumentException if the array is too short or {@code columns} negative
+     */
+    public void solve(double[] b, int columns, RhsLayout layout, boolean transposed) {
+        checkFactorized();
+        Objects.requireNonNull(b);
+        Objects.requireNonNull(layout);
+        int n = analysis.n;
+        if (columns < 0 || b.length < (long) columns * n) {
+            throw new IllegalArgumentException("Invalid number of right-hand sides " + columns + " for an array of " + b.length);
+        }
+        if (columns == 0) {
+            return;
+        }
+        LuOptions.AccuracyPolicy policy = options.accuracyPolicy();
+        boolean oneByOne = policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && refinementArmed
+                || correctionActive;
+        if (oneByOne) {
+            // refinement and the perturbation correction work on single vectors
+            if (column == null) {
+                column = new double[n];
+            }
+            for (int c = 0; c < columns; c++) {
+                gatherColumn(b, columns, layout, c, n);
+                solve(column, transposed);
+                scatterColumn(b, columns, layout, c, n);
+            }
+            return;
+        }
+        long start = System.nanoTime();
+        int width = options.panelWidth();
+        int slots = y.length;
+        if (panel == null) {
+            panel = new double[slots * width];
+        }
+        // caller indices visited in increasing order: sequential reads and writes of b, one slot of the panel each
+        int[] slotOfIn = transposed ? analysis.slotOfColumn : analysis.slotOfRow;
+        int[] slotOfOut = transposed ? analysis.slotOfRow : analysis.slotOfColumn;
+        boolean columnMajor = layout == RhsLayout.COLUMN_MAJOR;
+        for (int c0 = 0; c0 < columns; c0 += width) {
+            int w = Math.min(width, columns - c0);
+            if (analysis.paddingCount() > 0) {
+                // padded unknowns: zero right-hand side
+                for (int slot = 0; slot < slots; slot++) {
+                    if (analysis.columnOfSlot[slot] < 0) {
+                        Arrays.fill(panel, slot * w, slot * w + w, 0);
+                    }
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                int o = slotOfIn[i] * w;
+                if (columnMajor) {
+                    for (int r = 0; r < w; r++) {
+                        panel[o + r] = b[(c0 + r) * n + i];
+                    }
+                } else {
+                    System.arraycopy(b, i * columns + c0, panel, o, w);
+                }
+            }
+            if (transposed) {
+                kernel.solvePanelTransposed(factors, panel, w);
+            } else {
+                kernel.solvePanel(factors, panel, w);
+            }
+            for (int i = 0; i < n; i++) {
+                int o = slotOfOut[i] * w;
+                if (columnMajor) {
+                    for (int r = 0; r < w; r++) {
+                        b[(c0 + r) * n + i] = panel[o + r];
+                    }
+                } else {
+                    System.arraycopy(panel, o, b, i * columns + c0, w);
+                }
+            }
+        }
+        lastBackwardError = Double.NaN;
+        lastRefinementSteps = 0;
+        counters.solves += columns;
+        if (transposed) {
+            counters.transposedSolves += columns;
+        }
+        counters.solveNanos += System.nanoTime() - start;
+    }
+
+    private static int index(RhsLayout layout, int i, int c, int columns, int n) {
+        return layout == RhsLayout.COLUMN_MAJOR ? c * n + i : i * columns + c;
+    }
+
+    private void gatherColumn(double[] b, int columns, RhsLayout layout, int c, int n) {
+        for (int i = 0; i < n; i++) {
+            column[i] = b[index(layout, i, c, columns, n)];
+        }
+    }
+
+    private void scatterColumn(double[] b, int columns, RhsLayout layout, int c, int n) {
+        for (int i = 0; i < n; i++) {
+            b[index(layout, i, c, columns, n)] = column[i];
         }
     }
 

@@ -330,4 +330,135 @@ final class Block2Kernel implements NumericKernel {
             y[2 * j + 1] = t1;
         }
     }
+
+    @Override
+    public void solvePanel(Factors f, double[] z, int w) {
+        final Symbolic sym = f.symbolic;
+        final int nb = sym.blockCount;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] lx = f.lx;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        final int[] dPiv = f.dPiv;
+        // forward, as forwardL with an inner loop over the panel
+        for (int j = 0; j < nb; j++) {
+            final int j0 = 2 * j * w;
+            final int j1 = j0 + w;
+            for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
+                final int i0 = 2 * lBlockRow[p] * w;
+                final int i1 = i0 + w;
+                final int l = 4 * p;
+                final double l0 = lx[l];
+                final double l1 = lx[l + 1];
+                final double l2 = lx[l + 2];
+                final double l3 = lx[l + 3];
+                for (int r = 0; r < w; r++) {
+                    final double y0 = z[j0 + r];
+                    final double y1 = z[j1 + r];
+                    z[i0 + r] -= l0 * y0 + l2 * y1;
+                    z[i1 + r] -= l1 * y0 + l3 * y1;
+                }
+            }
+        }
+        // backward, as backwardDU: the dot products accumulate in place (same operations on the same values)
+        for (int k = nb - 1; k >= 0; k--) {
+            final int k0 = 2 * k * w;
+            final int k1 = k0 + w;
+            for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
+                final int i0 = 2 * lBlockRow[p] * w;
+                final int i1 = i0 + w;
+                final int u = 4 * p;
+                final double u0 = ux[u];
+                final double u1 = ux[u + 1];
+                final double u2 = ux[u + 2];
+                final double u3 = ux[u + 3];
+                for (int r = 0; r < w; r++) {
+                    final double z0 = z[i0 + r];
+                    final double z1 = z[i1 + r];
+                    z[k0 + r] -= u0 * z0 + u2 * z1;
+                    z[k1 + r] -= u1 * z0 + u3 * z1;
+                }
+            }
+            final int o = 4 * k;
+            final double m = d[o];
+            final double b = d[o + 1];
+            final double invA = d[o + 2];
+            final double invU = d[o + 3];
+            final int gp = dPiv[k] == 0 ? k0 : k1;
+            final int gq = dPiv[k] == 0 ? k1 : k0;
+            for (int r = 0; r < w; r++) {
+                final double g0 = z[gp + r];
+                final double g1 = z[gq + r] - m * g0;
+                final double z1 = g1 * invU;
+                z[k0 + r] = (g0 - b * z1) * invA;
+                z[k1 + r] = z1;
+            }
+        }
+    }
+
+    @Override
+    public void solvePanelTransposed(Factors f, double[] z, int w) {
+        final Symbolic sym = f.symbolic;
+        final int nb = sym.blockCount;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] lx = f.lx;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        final int[] dPiv = f.dPiv;
+        // forward, as forwardDUT
+        for (int k = 0; k < nb; k++) {
+            final int k0 = 2 * k * w;
+            final int k1 = k0 + w;
+            final int o = 4 * k;
+            final double m = d[o];
+            final double b = d[o + 1];
+            final double invA = d[o + 2];
+            final double invU = d[o + 3];
+            final int hp = dPiv[k] == 0 ? k0 : k1;
+            final int hq = dPiv[k] == 0 ? k1 : k0;
+            for (int r = 0; r < w; r++) {
+                final double g0 = z[k0 + r] * invA;
+                final double h1 = (z[k1 + r] - b * g0) * invU;
+                z[hp + r] = g0 - m * h1;
+                z[hq + r] = h1;
+            }
+            for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
+                final int i0 = 2 * lBlockRow[p] * w;
+                final int i1 = i0 + w;
+                final int u = 4 * p;
+                final double u0 = ux[u];
+                final double u1 = ux[u + 1];
+                final double u2 = ux[u + 2];
+                final double u3 = ux[u + 3];
+                for (int r = 0; r < w; r++) {
+                    final double w0 = z[k0 + r];
+                    final double w1 = z[k1 + r];
+                    z[i0 + r] -= u0 * w0 + u1 * w1;
+                    z[i1 + r] -= u2 * w0 + u3 * w1;
+                }
+            }
+        }
+        // backward, as backwardLT, accumulating in place
+        for (int j = nb - 1; j >= 0; j--) {
+            final int j0 = 2 * j * w;
+            final int j1 = j0 + w;
+            for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
+                final int i0 = 2 * lBlockRow[p] * w;
+                final int i1 = i0 + w;
+                final int l = 4 * p;
+                final double l0 = lx[l];
+                final double l1 = lx[l + 1];
+                final double l2 = lx[l + 2];
+                final double l3 = lx[l + 3];
+                for (int r = 0; r < w; r++) {
+                    final double z0 = z[i0 + r];
+                    final double z1 = z[i1 + r];
+                    z[j0 + r] -= l0 * z0 + l1 * z1;
+                    z[j1 + r] -= l2 * z0 + l3 * z1;
+                }
+            }
+        }
+    }
 }

@@ -54,6 +54,9 @@ class LuResourcesTest {
         throw new AssertionError("no perturbed system found");
     }
 
+    /** Multiple right-hand sides: one full panel of the default width and a partial one. */
+    private static final int MULTI_COLUMNS = 37;
+
     private static final int[] SPARSE_INDEX = new int[3];
     private static final double[] SPARSE_VALUE = {1, -2, 0.5};
     private static final double[] SPARSE_OUT = new double[6];
@@ -84,6 +87,7 @@ class LuResourcesTest {
             double[] values = m.values();
             LuAnalysis a = LuAnalysis.analyze(m.pattern(), c.blocks(), options);
             double[] b = new double[m.size()];
+            double[] multi = new double[MULTI_COLUMNS * m.size()];
             String name = options.kernel() + " " + options.accuracyPolicy() + (c == perturbed ? " perturbed" : "");
             try (LuFactorization f = a.newFactorization()) {
                 // warm-up: first use allocates the lazy workspaces, JIT compilation settles
@@ -93,6 +97,7 @@ class LuResourcesTest {
                     f.solve(b);
                     f.solveTransposed(b);
                     sparseSolves(f, k, m.size());
+                    f.solve(multi, MULTI_COLUMNS, LuFactorization.RhsLayout.COLUMN_MAJOR, k % 2 == 0);
                 }
                 // the paths under test did run
                 if (c == perturbed) {
@@ -112,6 +117,7 @@ class LuResourcesTest {
                     f.solve(b);
                     f.solveTransposed(b);
                     sparseSolves(f, k, m.size());
+                    f.solve(multi, MULTI_COLUMNS, LuFactorization.RhsLayout.COLUMN_MAJOR, k % 2 == 0);
                 }
                 long allocated = allocatedBytes() - before - overhead;
                 assertEquals(0, allocated, "allocated bytes with " + name);

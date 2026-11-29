@@ -321,13 +321,16 @@ public class AcSensitivityAnalysis extends AbstractSensitivityAnalysis<AcVariabl
         boolean[] read = new boolean[n];
         int outCount = 0;
         int[] outRows = new int[n];
+        // the variables of each function term once: many factors share a term (the flow of a branch, the same object for
+        // every factor on it, with respect to each injection), and getVariables() of a term array element is not cheap
+        Set<Derivable<AcVariableType>> visitedTerms = Collections.newSetFromMap(new IdentityHashMap<>());
         for (LfSensitivityFactor<AcVariableType, AcEquationType> factor : readingFactors) {
             // the factors whose sensitivity calculateSensitivityValues computes from the states
             if (factor.getStatus() != LfSensitivityFactor.Status.VALID || factor.getSensitivityValuePredefinedResult() != null) {
                 continue;
             }
             Derivable<AcVariableType> term = factor.getFunctionEquationTerm();
-            if (!term.isActive()) {
+            if (!term.isActive() || !visitedTerms.add(term)) {
                 continue;
             }
             for (Variable<AcVariableType> variable : term.getVariables()) {

@@ -22,6 +22,7 @@ import java.util.List;
 
 import static com.powsybl.openloadflow.test.LoadFlowAssert.DELTA_POWER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -164,6 +165,42 @@ class LfBusImplTest {
         generators.add(lfGenerator2);
         generators.add(lfGenerator3);
         return generators;
+    }
+
+    /**
+     * Invalidating the generation target Q of a bus (here, frozen at a reactive limit, then its generator lost) notifies
+     * the listeners at once: they may not read the target before using it (a valid target vector is not recomputed).
+     * The value itself is still recomputed when read, so later changes of the generators are taken into account.
+     */
+    @Test
+    void testGenerationTargetQInvalidationNotifiesListeners() {
+        LfNetwork lfNet = LfNetwork.load(EurostagTutorialExample1Factory.create(), new LfNetworkLoaderImpl(), new FirstSlackBusSelector()).get(0);
+        LfBus genBus = lfNet.getBusById("VLGEN_0");
+        LfGenerator generator = genBus.getGenerators().get(0);
+        genBus.freezeGenerationTargetQAndDisableGeneratorVoltageControl(1.5);
+        List<double[]> events = new ArrayList<>();
+        lfNet.addListener(new AbstractLfNetworkListener() {
+            @Override
+            public void onGenerationReactivePowerTargetChange(LfBus bus, double oldGenerationTargetQ, double newGenerationTargetQ) {
+                events.add(new double[] {oldGenerationTargetQ, newGenerationTargetQ});
+            }
+        });
+
+        // generator lost: generator control off and disabled, then the bus target recomputed (as in a contingency)
+        generator.setGeneratorControlType(LfGenerator.GeneratorControlType.OFF);
+        generator.setDisabled(true);
+        genBus.setGeneratorVoltageControlEnabledAndRecomputeTargetQ(false);
+        assertEquals(1, events.size());
+        assertEquals(1.5, events.get(0)[0]);
+        assertEquals(0, events.get(0)[1]);
+        assertFalse(genBus.isGenerationTargetQFrozen());
+
+        // still lazily recomputed: a generator change after the invalidation is taken into account when read
+        genBus.setGeneratorVoltageControlEnabledAndRecomputeTargetQ(false);
+        assertEquals(1, events.size());
+        generator.setDisabled(false);
+        assertEquals(generator.getTargetQ(), genBus.getGenerationTargetQ());
+        assertEquals(2, events.size());
     }
 
     @Test

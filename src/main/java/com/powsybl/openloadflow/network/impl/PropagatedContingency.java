@@ -109,8 +109,11 @@ public class PropagatedContingency {
 
     private static PropagatedContingency create(Network network, Contingency contingency, int index, LfTopoConfig topoConfig,
                                                 PropagatedContingencyCreationParameters creationParameters) {
-        Set<Switch> switchesToOpen = new HashSet<>();
-        Set<Terminal> terminalsToDisconnect = new HashSet<>();
+        // switches and terminals have identity hash codes: insertion ordered sets keep the order in which the
+        // contingency elements and their propagation list them, so that branchIdsToOpen, and the order of the
+        // contingency elements in the fast DC (Woodbury) computations, are the same from one run to the other
+        Set<Switch> switchesToOpen = new LinkedHashSet<>();
+        Set<Terminal> terminalsToDisconnect = new LinkedHashSet<>();
         Set<String> busIdsToLose = new HashSet<>();
         // process elements of the contingency
         for (ContingencyElement element : contingency.getElements()) {

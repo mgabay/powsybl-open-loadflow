@@ -61,8 +61,40 @@ import java.util.stream.Collectors;
  */
 public class AcSensitivityAnalysis extends AbstractSensitivityAnalysis<AcVariableType, AcEquationType> {
 
+    /** Value of the rows of the factor states that selected solves do not compute (see {@link #solveFactorsStates}). */
+    private double unreadStateValue = 0;
+
+    /**
+     * Tests: what the selected solves of an analysis did, summed over its solves (see {@link #solveFactorsStates}):
+     * solves, right-hand side columns, columns sharing the common part, columns without own part, and the longest
+     * common part.
+     */
+    record SelectedSolveStatistics(int solves, int columns, int sharedColumns, int emptyOwnParts, int maxSharedLength) {
+
+        SelectedSolveStatistics add(int columnCount, int sharedColumnCount, int emptyOwnPartCount, int sharedLength) {
+            return new SelectedSolveStatistics(solves + 1, columns + columnCount, sharedColumns + sharedColumnCount,
+                    emptyOwnParts + emptyOwnPartCount, Math.max(maxSharedLength, sharedLength));
+        }
+    }
+
+    private SelectedSolveStatistics selectedSolveStatistics = new SelectedSolveStatistics(0, 0, 0, 0, 0);
+
     public AcSensitivityAnalysis(MatrixFactory matrixFactory, GraphConnectivityFactory<LfBus, LfBranch> connectivityFactory, SensitivityAnalysisParameters parameters) {
         super(matrixFactory, connectivityFactory, parameters);
+    }
+
+    /**
+     * Tests: sets the value of the rows of the factor states that selected solves do not compute (0 by default): these
+     * rows are not read by the sensitivities. With NaN, a sensitivity that would read a row outside the variables of
+     * its function term is NaN.
+     */
+    void setUnreadStateValue(double unreadStateValue) {
+        this.unreadStateValue = unreadStateValue;
+    }
+
+    /** Tests: statistics of the selected solves of the analyses run by this object. */
+    SelectedSolveStatistics getSelectedSolveStatistics() {
+        return selectedSolveStatistics;
     }
 
     private void calculateSensitivityValues(List<LfSensitivityFactor<AcVariableType, AcEquationType>> lfFactors,
@@ -256,7 +288,7 @@ public class AcSensitivityAnalysis extends AbstractSensitivityAnalysis<AcVariabl
      * forward solve runs on the paths of the non-zeros of each column and the backward solve on the paths of the read
      * rows only. The part common to several columns (the slack participation of active power injections: the same
      * entries, first in each column) is solved once and added to each of them (superposition: the same values up to
-     * rounding). The other rows of the returned states are zero. The requested rows of the solutions are held in an
+     * rounding). The other rows of the returned states are zero (see {@link #setUnreadStateValue}). The requested rows of the solutions are held in an
      * array before being written into the states (at most as large as the states). Otherwise the whole matrix is
      * solved, as before.
      */
@@ -335,10 +367,31 @@ public class AcSensitivityAnalysis extends AbstractSensitivityAnalysis<AcVariabl
             q += length;
             rhsStart[++c] = q;
         }
+        int sharedColumnCount = 0;
+        int emptyOwnPartCount = 0;
+        for (int g = 0; g < groupCount; g++) {
+            if (shared[g]) {
+                sharedColumnCount++;
+                if (rows[g].length == sharedLength) {
+                    emptyOwnPartCount++;
+                }
+            }
+        }
+        selectedSolveStatistics = selectedSolveStatistics.add(groupCount, sharedColumnCount, emptyOwnPartCount, sharedLength);
         double[] out = new double[columnCount * outCount];
-        j.solveTransposedSelected(rhsStart, rhsIndex, rhsValue, columnCount, outRows, outCount, out);
+        if (outCount > 0) {
+            // no row read: no solve
+            j.solveTransposedSelected(rhsStart, rhsIndex, rhsValue, columnCount, outRows, outCount, out);
+        }
 
         DenseMatrix factorsStates = new DenseMatrix(n, groupCount);
+        if (unreadStateValue != 0) {
+            for (int g = 0; g < groupCount; g++) {
+                for (int i = 0; i < n; i++) {
+                    factorsStates.set(i, g, unreadStateValue);
+                }
+            }
+        }
         int ownOffset = sharedLength > 0 ? outCount : 0;
         for (int g = 0; g < groupCount; g++) {
             for (int k = 0; k < outCount; k++) {

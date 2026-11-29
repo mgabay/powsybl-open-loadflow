@@ -35,6 +35,7 @@ class LuOptionsTest {
         assertEquals(10, o.refinementMaxStepsPerturbed());
         assertFalse(o.rescaleEveryFactorization());
         assertEquals(32, o.panelWidth());
+        assertFalse(o.supervariables());
     }
 
     @Test
@@ -56,6 +57,7 @@ class LuOptionsTest {
                 .refinementMaxStepsPerturbed(1)
                 .rescaleEveryFactorization(true)
                 .panelWidth(64)
+                .supervariables(true)
                 .build();
         assertEquals(LuOptions.KernelSelection.SCALAR, o.kernel());
         assertEquals(0, o.maxPaddingFraction());
@@ -73,6 +75,7 @@ class LuOptionsTest {
         assertEquals(1, o.refinementMaxStepsPerturbed());
         assertTrue(o.rescaleEveryFactorization());
         assertEquals(64, o.panelWidth());
+        assertTrue(o.supervariables());
         assertEquals(o, o.toBuilder().build());
         assertEquals(LuOptions.DEFAULT, LuOptions.DEFAULT.toBuilder().build());
     }

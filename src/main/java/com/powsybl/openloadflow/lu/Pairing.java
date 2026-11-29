@@ -19,6 +19,11 @@ import java.util.Arrays;
  *     columns (maximum transversal, I. S. Duff, ACM TOMS 7(3), 1981: depth-first search with a cheap assignment
  *     look-ahead), which may move the pairs of step 2 but never the caller's.</li>
  * </ol>
+ * When the analysis has values, steps 2 and 3 are replaced by a maximum product matching of the remainder
+ * ({@link WeightedMatching}): an unweighted matching picks arbitrary structural entries, which caused most of KLU's
+ * inaccuracy on Open Load Flow Jacobians without pairing, and even a structurally complete diagonal may hold explicit
+ * zeros or tiny values.
+ * <p>
  * If some column cannot be matched, the pattern is structurally singular (given the caller's pairs) and a
  * {@link StructurallySingularException} reports the deficiency. The result only depends on the inputs (columns are
  * processed in increasing order, entries in entry order).
@@ -36,6 +41,17 @@ final class Pairing {
      * @throws StructurallySingularException if no perfect matching extends the caller's pairs
      */
     static int[] complete(CscPattern pattern, BlockStructure blocks) {
+        return complete(pattern, blocks, null);
+    }
+
+    /**
+     * Returns the paired row of every column, the remainder by a maximum product matching of the values
+     * ({@link WeightedMatching}); without values, as {@link #complete(CscPattern, BlockStructure)}.
+     *
+     * @param values values in entry order, or null
+     * @throws StructurallySingularException if no perfect matching extends the caller's pairs
+     */
+    static int[] complete(CscPattern pattern, BlockStructure blocks, double[] values) {
         int n = pattern.n;
         if (blocks.n != n) {
             throw new IllegalArgumentException("Block structure order " + blocks.n + " differs from the matrix order " + n);
@@ -52,6 +68,19 @@ final class Pairing {
             if (r >= 0) {
                 colOfRow[r] = -2;
             }
+        }
+        // with values: maximum product matching of the remainder (it picks the diagonal when the diagonal is the best
+        // choice; a structurally complete diagonal of explicit zeros or tiny values would give tiny static pivots)
+        if (values != null) {
+            int unmatched = WeightedMatching.complete(pattern, values, rowOfCol);
+            if (unmatched > 0) {
+                int first = 0;
+                while (rowOfCol[first] >= 0) {
+                    first++;
+                }
+                throw new StructurallySingularException(unmatched, first);
+            }
+            return rowOfCol;
         }
         // 2. structural diagonal of the remainder
         for (int j = 0; j < n; j++) {

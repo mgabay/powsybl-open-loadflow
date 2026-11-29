@@ -16,8 +16,10 @@ import java.util.Objects;
  * <p>
  * Steps:
  * <ol>
- *     <li>the caller's pairing is completed into a perfect matching of columns with rows ({@link Pairing}); a
- *     structurally singular pattern is reported here;</li>
+ *     <li>the caller's pairing is completed into a perfect matching of columns with rows ({@link Pairing}), with a
+ *     maximum product matching when values are given; a structurally singular pattern is reported here; with
+ *     {@link LuOptions#supervariables()}, indistinguishable single-column items are grouped by pairs
+ *     ({@link Supervariables});</li>
  *     <li>the kernel block size {@code s} is chosen (decision D6): 2 when the items of the {@link BlockStructure}
  *     can be laid out as 2x2 blocks with at most {@link LuOptions#maxPaddingFraction()} padded unknowns, 1 otherwise.
  *     With {@code s = 2}, an item of size 1 is padded with a dummy unknown (unit diagonal, solution discarded), and an
@@ -67,10 +69,11 @@ public final class LuAnalysis {
 
     private final boolean orderingGaveUp;
 
-    private LuAnalysis(CscPattern pattern, BlockStructure blocks, LuOptions options) {
+    private LuAnalysis(CscPattern pattern, BlockStructure callerBlocks, LuOptions options, double[] values) {
         this.n = pattern.n;
         this.options = options;
-        int[] rowOfColumn = Pairing.complete(pattern, blocks);
+        int[] rowOfColumn = Pairing.complete(pattern, callerBlocks, values);
+        BlockStructure blocks = options.supervariables() ? Supervariables.group(pattern, rowOfColumn, callerBlocks) : callerBlocks;
         int itemCount = blocks.itemCount;
         int[] itemSize = new int[itemCount];
         for (int c = 0; c < n; c++) {
@@ -204,7 +207,29 @@ public final class LuAnalysis {
         Objects.requireNonNull(pattern);
         Objects.requireNonNull(blocks);
         Objects.requireNonNull(options);
-        return new LuAnalysis(pattern, blocks, options);
+        return new LuAnalysis(pattern, blocks, options, null);
+    }
+
+    /**
+     * Analyses a pattern with values: the columns the caller did not pair are paired by a maximum product matching
+     * of the values (decision D11 of the design, generic path for matrices without a known pairing; the matching is
+     * used even when the diagonal is structurally complete, since it may hold zeros), so that the static pivots are
+     * large. The values are only read.
+     *
+     * @param values values of the pattern in entry order
+     * @throws StructurallySingularException if no perfect matching extends the caller's pairing
+     * @throws IllegalArgumentException if the block structure has another order than the pattern, or the value array
+     *                                  is too short
+     */
+    public static LuAnalysis analyze(CscPattern pattern, BlockStructure blocks, LuOptions options, double[] values) {
+        Objects.requireNonNull(pattern);
+        Objects.requireNonNull(blocks);
+        Objects.requireNonNull(options);
+        Objects.requireNonNull(values);
+        if (values.length < pattern.nonZeroCount()) {
+            throw new IllegalArgumentException("Value array too short: " + values.length + " < " + pattern.nonZeroCount());
+        }
+        return new LuAnalysis(pattern, blocks, options, values);
     }
 
     /**

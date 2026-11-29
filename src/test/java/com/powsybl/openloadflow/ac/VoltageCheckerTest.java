@@ -16,9 +16,16 @@ import com.powsybl.contingency.Contingency;
 import com.powsybl.contingency.ContingencyContext;
 import com.powsybl.iidm.network.Network;
 import com.powsybl.iidm.network.regulation.RegulationMode;
+import com.powsybl.loadflow.LoadFlow;
 import com.powsybl.loadflow.LoadFlowParameters;
 import com.powsybl.loadflow.LoadFlowResult;
 import com.powsybl.loadflow.LoadFlowRunParameters;
+import com.powsybl.math.matrix.DenseMatrix;
+import com.powsybl.math.matrix.DenseMatrixFactory;
+import com.powsybl.math.matrix.LUDecomposition;
+import com.powsybl.math.matrix.MatrixException;
+import com.powsybl.math.matrix.MatrixFactory;
+import com.powsybl.math.matrix.SparseMatrixFactory;
 import com.powsybl.openloadflow.OpenLoadFlowParameters;
 import com.powsybl.openloadflow.OpenLoadFlowProvider;
 import com.powsybl.openloadflow.VoltageTargetCheck;
@@ -43,6 +50,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VoltageCheckerTest {
 
+    /** 7 kV over 400 kV (per unit) divided by the impedance of two lines of (0.01 + 0.01 j) ohm (base 1600 ohm). */
+    private static final double INDICATOR_7KV = 7.0 / 400 / (Math.sqrt(2) * 2 * 0.01 / 1600);
+
+    /** 4 kV over 400 kV, same impedance. */
+    private static final double INDICATOR_4KV = 4.0 / 400 / (Math.sqrt(2) * 2 * 0.01 / 1600);
+
     private Network network;
 
     @BeforeEach
@@ -66,8 +79,9 @@ class VoltageCheckerTest {
                 :
                 incompatibleTargetResolution1.largestIncompatibleTarget().controlledBus1Id();
         assertEquals("vl4_2", otherBusId);
-        // For low impedance at high nominal voltage (short lines), the double precision limit is reached in the AdmittanceMatrix formula for getZ. We just get the information that z is small...
-        assertTrue(incompatibleTargetResolution1.largestIncompatibleTarget().targetVoltagePlausibilityIndicator() > 900);
+        // the network is floating (radial, no shunt element): exact impedance of the two 400 kV lines between the buses,
+        // 1.25e-5 (1 + j) per unit, and 7 kV of target difference
+        assertEquals(INDICATOR_7KV, incompatibleTargetResolution1.largestIncompatibleTarget().targetVoltagePlausibilityIndicator(), 1e-9 * INDICATOR_7KV);
 
         VoltageTargetCheck.IncompatibleTargetResolution incompatibleTargetResolution2 = incompatibleTargetResolutions.get(1);
         assertEquals("vl4_1", incompatibleTargetResolution2.controlledBusToFixId());
@@ -77,8 +91,55 @@ class VoltageCheckerTest {
                 :
                 incompatibleTargetResolution2.largestIncompatibleTarget().controlledBus1Id();
         assertEquals("vl4_2", otherBusId);
-        // For low impedance at high nominal voltage (short lines), the double precision limit is reached in the AdmittanceMatrix formula for getZ. We just get the information that z is small...
-        assertTrue(incompatibleTargetResolution2.largestIncompatibleTarget().targetVoltagePlausibilityIndicator() > 400);
+        assertEquals(INDICATOR_4KV, incompatibleTargetResolution2.largestIncompatibleTarget().targetVoltagePlausibilityIndicator(), 1e-9 * INDICATOR_4KV);
+    }
+
+    /**
+     * The impedances of the floating network are exact with every solver: with the dense LU and KLU, the same indicators.
+     */
+    @Test
+    void testIndicatorsWithEverySolver() {
+        for (MatrixFactory matrixFactory : new MatrixFactory[] {new DenseMatrixFactory(), new SparseMatrixFactory()}) {
+            List<VoltageTargetCheck.IncompatibleTargetResolution> resolutions = VoltageTargetChecker
+                    .findElementsToDiscardFromVoltageControl(network, new LoadFlowParameters(), matrixFactory).incompatibleTargetResolutions();
+            assertEquals(2, resolutions.size());
+            assertEquals(INDICATOR_7KV, resolutions.get(0).largestIncompatibleTarget().targetVoltagePlausibilityIndicator(), 1e-9 * INDICATOR_7KV);
+            assertEquals(INDICATOR_4KV, resolutions.get(1).largestIncompatibleTarget().targetVoltagePlausibilityIndicator(), 1e-9 * INDICATOR_4KV);
+        }
+    }
+
+    /**
+     * Nominal transformer ratios: the admittance matrix has zero row sums, and the dense LU met an exactly zero pivot in
+     * the voltage target check, which failed the load flow.
+     */
+    @Test
+    void testAutomaticFixWithNominalRatios() {
+        network.getTwoWindingsTransformerStream().forEach(t -> {
+            t.setRatedU1(t.getTerminal1().getVoltageLevel().getNominalV());
+            t.setRatedU2(t.getTerminal2().getVoltageLevel().getNominalV());
+        });
+        LoadFlowParameters parameters = new LoadFlowParameters();
+        OpenLoadFlowParameters.create(parameters).setFixVoltageTargets(true);
+        LoadFlowResult result = new LoadFlow.Runner(new OpenLoadFlowProvider(new DenseMatrixFactory())).run(network, parameters);
+        assertEquals(LoadFlowResult.Status.FULLY_CONVERGED, result.getStatus());
+        assertEquals(407, network.getGenerator("g3").getRegulatingTerminal().getBusView().getBus().getV(), 0.001);
+    }
+
+    /** A decomposition failure of the admittance matrix skips the check instead of failing. */
+    @Test
+    void testCheckSkippedOnDecompositionFailure() {
+        MatrixFactory failing = new DenseMatrixFactory() {
+            @Override
+            public DenseMatrix create(int rowCount, int columnCount, int estimatedNonZeroValueCount) {
+                return new DenseMatrix(rowCount, columnCount) {
+                    @Override
+                    public LUDecomposition decomposeLU() {
+                        throw new MatrixException("Decomposition failure");
+                    }
+                };
+            }
+        };
+        assertTrue(VoltageTargetChecker.findElementsToDiscardFromVoltageControl(network, new LoadFlowParameters(), failing).incompatibleTargetResolutions().isEmpty());
     }
 
     @Test

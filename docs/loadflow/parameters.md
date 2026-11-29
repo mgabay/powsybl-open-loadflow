@@ -798,9 +798,13 @@ removes them automatically from voltage control. This incompatibility is determi
 difference of target divided by an estimation of the impedance separating the buses). In some situations, in particular when
 remote voltage control is activated, this could lead to a failure in the Newton-Raphson convergence.
 
-Note that for small impedance values, the indicator value might be affected by the precision limit of double precision computation
-and, while it always remains high in case of voltage target difference, its precise value may depend on the processor type
-(for example i686 vs ARM).
+The impedance is the series impedance between the two buses of the network reduced to them. In a connected part of the network
+without any path to ground (no shunt, no line charging, no transformer magnetizing admittance, and consistent transformer ratios,
+e.g. a radial part), the admittance matrix is singular: one bus of that part is grounded and the impedance is computed exactly.
+Elsewhere, for very small impedance values in an ill-conditioned network, the indicator value might be affected by the precision
+limit of double precision computation and, while it always remains high in case of voltage target difference, its precise value
+may depend on the processor type (for example i686 vs ARM). If the admittance matrix cannot be decomposed, the check is skipped
+with a warning in the logs.
 
 ```{note}
 In situations where the network configuration can be modified (for example when preparing a forecast network configuration) a preferred 

@@ -19,7 +19,7 @@ import java.util.Objects;
  * caller's value array do not affect them. Solving before the first successful factorization, after a failed one or
  * after closing throws {@link IllegalStateException}.
  * <p>
- * Accuracy control (decisions D19-D24 of the design, see the package documentation):
+ * Accuracy control (see the package documentation):
  * <ul>
  *     <li>the factorization arms iterative refinement when a pivot was perturbed or when its growth indicators exceed
  *     their thresholds ({@link LuOptions#maxLThreshold()}, {@link LuOptions#rgrowthThreshold()}); solves with an armed
@@ -31,7 +31,7 @@ import java.util.Objects;
  *     ({@link LowRankCorrection}, up to {@value LowRankCorrection#MAX_RANK} perturbed pivots; beyond, refinement corrects
  *     them);</li>
  *     <li>when a refined solve still misses {@value #REFINEMENT_FAILURE}, the factorization is replaced, for its values,
- *     by a sparse LU with threshold partial pivoting ({@link PivotingLu}, decision D23), used by the solves until the
+ *     by a sparse LU with threshold partial pivoting ({@link PivotingLu}), used by the solves until the
  *     next factorization (reported as {@link FactorizationReport.Kind#FALLBACK}; it allocates, the one exception to
  *     the allocation-free steady state);</li>
  *     <li>whenever refinement is armed (a pivot perturbed, the smallest scaled pivot below
@@ -39,7 +39,7 @@ import java.util.Objects;
  *     an exactly zero pivot into rounding noise above the pivot thresholds), the 1-norm condition number of the
  *     scaled matrix is estimated with these corrected (and refined) solves, and the matrix is reported singular above
  *     {@link LuOptions#singularConditionThreshold()}, or when the correction itself is singular;</li>
- *     <li>the static factorization does not decide alone when it is doubtful (decision D57): a singular verdict with
+ *     <li>the static factorization does not decide alone when it is doubtful: a singular verdict with
  *     perturbed pivots (a static pairing that no longer suits the values gives factors with a large growth, whose
  *     errors reach the correction and the estimate), a regular verdict whose estimate the growth makes unreliable
  *     ({@link #ESTIMATE_RELIABILITY}), or an elimination of finite values that overflows. The fallback then factorizes
@@ -71,7 +71,7 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Backward error above which a refined solve is counted as a refinement failure: the accuracy requirement on
-     * every solve (requirement R41), 100 times above what static pivoting reached unrefined on real data.
+     * every solve, 100 times above what static pivoting reached unrefined on real data.
      */
     static final double REFINEMENT_FAILURE = 1e-12;
 
@@ -82,7 +82,7 @@ public final class LuFactorization implements AutoCloseable {
      * Refinement is also armed when the product of the two growth indicators, {@code maxScaledL / reciprocalPivotGrowth}
      * (about the ratio of {@code |L| |U|} to {@code |A|}, which bounds the backward error of the solves), exceeds this
      * value, although each is within its own threshold: a 6x6 matrix with {@code maxL} 365 and {@code rgrowth} 0.0158
-     * (product 2.3e4) had unrefined backward errors of 5.5e-11 (adversarial review of phase 1). On the 477 dumped RTE
+     * (product 2.3e4) had unrefined backward errors of 5.5e-11 (an adversarial test case). On the 477 dumped RTE
      * solves, this arms one more solve (19 instead of 18).
      */
     static final double COMBINED_GROWTH_THRESHOLD = 1e4;
@@ -90,7 +90,7 @@ public final class LuFactorization implements AutoCloseable {
     /**
      * Factor between the rounding noise of the capacitance of the perturbation correction ({@code eps} times the growth
      * of the factors) and the smallest capacitance pivot accepted (see {@link LowRankCorrection#prepare}); a smaller
-     * pivot is a singular verdict, which the fallback then decides (decision D57).
+     * pivot is a singular verdict, which the fallback then decides.
      */
     static final double CAPACITANCE_NOISE_MARGIN = 1e4;
 
@@ -194,7 +194,7 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Above this fraction of the work of a factorization on the elimination tree paths, a partial factorization is
-     * replaced by a full one (decision D25): the comparison with the reference and the restore are then no longer
+     * replaced by a full one: the comparison with the reference and the restore are then no longer
      * paid back.
      */
     static final double MAX_PARTIAL_WORK_FRACTION = 0.6;
@@ -236,20 +236,20 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Number of consecutive singular verdicts of the static factorization of one entry map overruled by the fallback
-     * after which the factorizations of this map with perturbed pivots go directly to the fallback (decision D57), so
+     * after which the factorizations of this map with perturbed pivots go directly to the fallback, so
      * that a pairing that does not suit the values does not pay a failed static check at every Newton iteration. A
      * factorization of this map without perturbed pivots takes the static path again and resets the count.
      */
     static final int STICKY_RESCUES = 3;
 
-    /** Entry map whose consecutive rescued verdicts are counted (D57), or null. */
+    /** Entry map whose consecutive rescued verdicts are counted, or null. */
     private EntryMap rescuedMap;
 
     private int consecutiveRescues;
 
     /**
-     * Forgets the rescued verdicts (D57) at the start of a contingency (reference, partial factorization or restore):
-     * the path of its factorizations must not depend on the contingencies factorized before (requirement R17). Not
+     * Forgets the rescued verdicts at the start of a contingency (reference, partial factorization or restore):
+     * the path of its factorizations must not depend on the contingencies factorized before. Not
      * covered: a contingency whose first factorization is a full one ({@link #refactorize} beyond its bound, e.g.
      * many injections lost at once) keeps the count of the previous Newton sequence, and a Newton iterate taking the
      * partial path resets it (stickiness only saves time in pathological pairings).
@@ -304,11 +304,11 @@ public final class LuFactorization implements AutoCloseable {
     /**
      * Computes the numeric factorization of new values.
      * <p>
-     * The power-of-2 scale factors of the previous factorization of the same entry map are reused (decision D18, P3:
-     * computing them costs about 40% of a refactorization), unless a pivot then looks tiny. They steer the pivot choice
+     * The power-of-2 scale factors of the previous factorization of the same entry map are reused (computing
+     * them costs about 40% of a refactorization), unless a pivot then looks tiny. They steer the pivot choice
      * inside the 2x2 blocks and the indicators, so the factors and solutions of given values are bitwise those of the
      * same sequence of factorizations since the last scaling, not of the values alone (a bounded, documented exception
-     * to a literal reading of requirement R17, decision 16): the accuracy target of the solves and the verdicts of
+     * to a literal reading of order independence): the accuracy target of the solves and the verdicts of
      * exactly singular and of well-conditioned matrices do not depend on that history (a matrix with a condition
      * number near the singularity threshold may be checked in one history and not in another).
      * The scaling restarts from the values of the reference at {@link #factorizeReference} and at
@@ -347,7 +347,7 @@ public final class LuFactorization implements AutoCloseable {
         lastChangedFraction = 1;
         int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), allBlocks, allBlocks.length);
         if (!rescaled && status == Factors.OK && (factors.perturbed > 0 || factors.minPivot < options.singularPivotThreshold())) {
-            // reused scale factors (decision D18, P3) can be far from the values of a diverging Newton iterate (rows off
+            // reused scale factors can be far from the values of a diverging Newton iterate (rows off
             // by up to 2^24 on the stressed RTE dumps), which brings good pivots near the perturbation and singularity
             // thresholds: before perturbing or checking singularity, factorize again with fresh scale factors (the
             // work vector is clean after a successful kernel run). A matrix that stays near-singular on a fixed pattern
@@ -364,7 +364,7 @@ public final class LuFactorization implements AutoCloseable {
      * Factorization of new values of the matrix, e.g. a Newton-Raphson iteration or the first factorization of a
      * contingency whose zeros did not change, whose result depends only on these values and on the reference
      * factorization of the map, if any ({@link #factorizeReference}), not on the factorizations in between (security
-     * and sensitivity analyses give the same results whatever the order of the contingencies, requirement R17):
+     * and sensitivity analyses give the same results whatever the order of the contingencies):
      * <ul>
      *     <li>values differing from the reference on at most {@link #partialScanCap()} blocks (beyond the change
      *     tolerance): a partial factorization ({@link #factorizePartial}), as a change of values and zeros;</li>
@@ -481,7 +481,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * State reset before a factorization, scale factors (D18) unless kept: a partial factorization computes those of
+     * State reset before a factorization, scale factors unless kept: a partial factorization computes those of
      * its changed blocks itself. Returns whether the scale factors were computed for these values.
      */
     private boolean beginFactorization(EntryMap map, double[] values, boolean keepScaling) {
@@ -492,7 +492,7 @@ public final class LuFactorization implements AutoCloseable {
         conditionEstimate = Double.NaN;
         boolean rescale = !keepScaling && (!scaled || options.rescaleEveryFactorization() || map != scaledMap);
         if (rescale) {
-            // scale factors depend on the pattern: recomputed after an entry map change (decision D18)
+            // scale factors depend on the pattern: recomputed after an entry map change
             computeScaling(map.summedPattern, values);
             scaled = true;
             scaledMap = map;
@@ -504,7 +504,7 @@ public final class LuFactorization implements AutoCloseable {
     /** Status of the kernel, perturbation correction, refinement trigger and singularity verdict, counters. */
     private void completeFactorization(double[] values, int nnz, long start, int status) {
         // an overflow of the elimination with finite values (e.g. a cascade of perturbed pivots, each dividing by the
-        // perturbation threshold) says nothing about the matrix: the fallback decides (decision D57)
+        // perturbation threshold) says nothing about the matrix: the fallback decides
         boolean overflow = status == Factors.NON_FINITE && allFinite(values, nnz);
         if (status != Factors.OK && !overflow) {
             fail(start);
@@ -544,7 +544,7 @@ public final class LuFactorization implements AutoCloseable {
         correctionActive = false;
         boolean direct = factors.perturbed > 0 && currentMap == rescuedMap && consecutiveRescues >= STICKY_RESCUES;
         if (direct) {
-            // the static pairing has needed the fallback for the last factorizations of this map (decision D57): its
+            // the static pairing has needed the fallback for the last factorizations of this map: its
             // perturbed pivots go directly to the fallback, without the correction and the static singularity check
             counters.directFallbacks++;
             decideWithFallback(start, "static singularity check skipped after " + consecutiveRescues + " rescued verdicts");
@@ -595,8 +595,8 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Perturbation correction and singularity verdict of a static factorization (decision D22), with the
-     * threshold-pivoting arbitration of the verdicts that perturbed pivots make unreliable (decision D57). Returns
+     * Perturbation correction and singularity verdict of a static factorization, with the
+     * threshold-pivoting arbitration of the verdicts that perturbed pivots make unreliable. Returns
      * whether a singular verdict was overruled by the fallback.
      *
      * @throws SingularMatrixException if the matrix is reported singular
@@ -617,15 +617,15 @@ public final class LuFactorization implements AutoCloseable {
         if (!check) {
             return false;
         }
-        // tiny or perturbed pivot: singular, or a bad static pivot of a regular matrix that refinement corrects
-        // (requirement R46); the backward error cannot tell them apart, the condition number can
+        // tiny or perturbed pivot: singular, or a bad static pivot of a regular matrix that refinement corrects; the
+        // backward error cannot tell them apart, the condition number can
         // the estimate's refined solves are the only ones between the two reads of the failure counter
         long failuresBefore = counters.refinementFailures;
         conditionEstimate = estimateCondition(snapshot, true);
         if (fallback == null && counters.refinementFailures > failuresBefore) {
             // the estimate's refined solves could not reach the accuracy target and the fallback did not take over (it
             // found no pivot): the solves are not those of the matrix (beyond the correction's rank, those of the
-            // perturbed matrix), and neither is the estimate. The fallback decides (decision D23, requirement R47)
+            // perturbed matrix), and neither is the estimate. The fallback decides
             decideWithFallback(start, "refinement does not converge (" + factors.perturbed + " perturbed pivots, " + LowRankCorrection.MAX_RANK
                     + " corrected at most)");
             return false;
@@ -668,7 +668,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Arbitration of a singular verdict of the static factorization with perturbed pivots (decision D57). Such a
+     * Arbitration of a singular verdict of the static factorization with perturbed pivots. Such a
      * verdict is not reliable: a static pairing that does not suit the values (e.g. exact zeros on its pivots, after a
      * structure-preserving remap) gives factors with a large growth, from which the correction of the perturbations and
      * the condition estimate inherit errors of about {@code eps x growth x cond}, enough to report a regular matrix
@@ -726,7 +726,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Counts the consecutive rescued verdicts of one entry map (decision D57), after a static check of the current
+     * Counts the consecutive rescued verdicts of one entry map, after a static check of the current
      * map: a rescue of another map starts a new count, any other outcome of a static check of the counted map resets
      * it, and factorizations of other maps leave it unchanged.
      */
@@ -740,8 +740,8 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Factorizes the values of the reference state and keeps a copy of the factors (decisions D26 and D28 of the
-     * design): the reference of later partial factorizations ({@link #factorizePartial}) and of
+     * Factorizes the values of the reference state and keeps a copy of the factors: the
+     * reference of later partial factorizations ({@link #factorizePartial}) and of
      * {@link #restoreReference()}. In a security or sensitivity analysis, the reference is the Jacobian of the
      * converged base state, which the base load flow itself never factorizes (it stops after the last update).
      * <p>
@@ -762,7 +762,7 @@ public final class LuFactorization implements AutoCloseable {
         clearReferenceScaled();
         resetRescues();
         // fresh scale factors: the reference, hence the analysis built on it, does not depend on what this object
-        // factorized before (decision 16); factorized in the primary factors, from which the reference is copied
+        // factorized before; factorized in the primary factors, from which the reference is copied
         scaled = false;
         factors = primaryFactors;
         factorizeFull(map, summed, false);
@@ -779,8 +779,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Factorizes new values by recomputing only what changed relative to the reference factorization (decision D25 of
-     * the design, requirement R7).
+     * Factorizes new values by recomputing only what changed relative to the reference factorization.
      * <p>
      * The changed entries are found by comparing the values with those of the reference: bit for bit, so that values
      * recomputed identically count as unchanged, or within {@link LuOptions#partialChangeTolerance()}. Each changed entry marks the earlier, in elimination order, of its
@@ -902,7 +901,7 @@ public final class LuFactorization implements AutoCloseable {
     private void fullInsteadOfPartial(EntryMap map, double[] values) {
         counters.partialRequestedFullPerformed++;
         // fresh scale factors, as for the reference: the result depends on the values only, not on what this object
-        // factorized before (decision 16: the factorization of a contingency does not depend on the previous ones)
+        // factorized before (the factorization of a contingency does not depend on the previous ones)
         scaled = false;
         factorizeFull(map, values, false);
         lastKind = FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED;
@@ -985,8 +984,8 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Recomputes the scale factors of the rows and columns of the changed blocks (decision D25: the scale vector of a
-     * partial factorization is the reference's with those recomputed), as {@link #computeScaling} does for all.
+     * Recomputes the scale factors of the rows and columns of the changed blocks (the scale vector of a partial
+     * factorization is the reference's with those recomputed), as {@link #computeScaling} does for all.
      */
     private void rescaleChangedBlocks(CscPattern pattern, double[] values, int changed) {
         factors.referenceScaled = false;
@@ -1098,7 +1097,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Returns to the reference factorization without factorizing (decision D26): the factors, scale factors and
+     * Returns to the reference factorization without factorizing: the factors, scale factors and
      * indicators of {@link #factorizeReference}, restored by copying back what later factorizations changed. A
      * reference with perturbed pivots, or that ended on the threshold-pivoting fallback, is factorized again from its
      * values instead (the correction and the fallback are not kept).
@@ -1174,7 +1173,7 @@ public final class LuFactorization implements AutoCloseable {
     /**
      * Chooses the factors of a full factorization: the second buffer when the primary factors are worth keeping (a
      * reference exists and they differ from it on a few blocks at most), with the scale factors of the last
-     * factorization (reused by the full factorization, decision D18) unless those of the reference follow; the current
+     * factorization (reused by the full factorization) unless those of the reference follow; the current
      * factors otherwise.
      */
     private void useFactorsForFullFactorization(boolean referenceScaling) {
@@ -1269,7 +1268,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Power-of-2 row then column max-norm scale factors (decision D18 of the design): {@code r_i} brings the largest
+     * Power-of-2 row then column max-norm scale factors: {@code r_i} brings the largest
      * magnitude of row {@code i} into {@code [1, 2)}, then {@code c_j} does the same for the columns of {@code R A}.
      * Multiplying by a power of 2 is exact, so the scaled magnitudes used for pivot choices and indicators are exactly
      * those of the equilibrated matrix. Zero or non-finite rows and columns get a factor 1.
@@ -1357,8 +1356,8 @@ public final class LuFactorization implements AutoCloseable {
         }
         long start = System.nanoTime();
         LuOptions.AccuracyPolicy policy = options.accuracyPolicy();
-        // solves with the threshold-pivoting fallback are always checked: it only replaces factorizations that
-        // missed the accuracy target (or is forced in tests), so the check is rare and keeps the R41 guarantee
+        // solves with the threshold-pivoting fallback are always checked: it only replaces factorizations that missed
+        // the accuracy target (or is forced in tests), so the check is rare and keeps the accuracy target guaranteed
         if (policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && (refinementArmed || fallback != null)) {
             solveRefined(b, transposed);
         } else {
@@ -1407,8 +1406,8 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Solves {@code A X = B} (or {@code A^T X = B}) in place for several dense right-hand sides (decision D30 of the
-     * design). They are solved by panels of {@link LuOptions#panelWidth()} columns gathered into an interleaved
+     * Solves {@code A X = B} (or {@code A^T X = B}) in place for several dense right-hand sides. They
+     * are solved by panels of {@link LuOptions#panelWidth()} columns gathered into an interleaved
      * workspace, so that the factors are read once per panel; each column goes through the operations of
      * {@link #solve(double[])} in the same order, so the results are bitwise those of single solves (also when the
      * factorization armed refinement, or with perturbed pivots, where the columns are solved one by one).
@@ -1519,7 +1518,7 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Solves {@code A x = b} (or {@code A^T x = b}) for a sparse right-hand side and returns selected entries of the
-     * solution only (decisions D31 and D43 of the design: the primary path of sensitivity analysis).
+     * solution only (the primary path of sensitivity analysis).
      * <p>
      * The forward solve runs on the blocks reached by the right-hand side, the union of the elimination tree paths from
      * its blocks to the roots, and the backward solve on the union of the paths from the requested blocks: the other
@@ -1751,7 +1750,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Fixed-precision iterative refinement (decision D24 of the design): {@code x += solve(b - A x)} while the
+     * Fixed-precision iterative refinement: {@code x += solve(b - A x)} while the
      * componentwise backward error on the original matrix decreases by at least a factor 2, until it reaches
      * {@link #REFINEMENT_TARGET} or the step budget is spent. A step that does not decrease it is discarded.
      */
@@ -1790,7 +1789,7 @@ public final class LuFactorization implements AutoCloseable {
             accuracyTargetMissed = true;
             if (fallback == null && snapshotValid && Double.isFinite(berr) && activateFallback()) {
                 // static pivoting and refinement cannot reach the target for these values: solve again with the
-                // threshold-pivoting fallback, used by the following solves until the next factorization (D23); a
+                // threshold-pivoting fallback, used by the following solves until the next factorization; a
                 // non-finite residual comes from non-finite data, which another factorization does not change
                 System.arraycopy(rhs, 0, x, 0, n);
                 accuracyTargetMissed = false;
@@ -1801,7 +1800,7 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Replaces the factorization, for the values of the last factorization (the snapshot), by a sparse LU with
-     * threshold partial pivoting ({@link PivotingLu}, decision D23 step 3). It allocates (documented exception to the
+     * threshold partial pivoting ({@link PivotingLu}). It allocates (documented exception to the
      * allocation-free steady state). Returns false, and keeps the static factors, if it finds no acceptable pivot.
      */
     private boolean activateFallback() {
@@ -1816,7 +1815,7 @@ public final class LuFactorization implements AutoCloseable {
                 preferredRow[c] = analysis.rowOfSlot[slot];
             }
         }
-        // fresh scale factors of these values (decision D18: recomputed after a fallback), for the threshold test of the
+        // fresh scale factors of these values (recomputed after a fallback), for the threshold test of the
         // pivot choice and for the next factorization; the working state then differs from any reference
         // (restored if the fallback fails: the static factors, still in use then, were computed with the previous ones)
         double[][] saved = {factors.rowScale.clone(), factors.colScale.clone(), factors.colMaxScaled.clone(), rowScale.clone(), colScale.clone()};
@@ -1846,7 +1845,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Componentwise backward error of {@code x} for {@code op(A) x = b} (requirement R40), also leaving the residual
+     * Componentwise backward error of {@code x} for {@code op(A) x = b}, also leaving the residual
      * {@code b - op(A) x} in {@code r}: {@code max_i |r_i| / (|A| |x| + |b|)_i}, where rows whose denominator is
      * below {@code 1000 n eps} times their normwise one {@code ||A_i||_inf ||x||_inf + |b_i|} use the latter instead
      * (Arioli, Demmel and Duff, 1989: e.g. a voltage target row with {@code x_i = b_i = 0} would otherwise give a
@@ -1911,7 +1910,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Returns the componentwise backward error of a solution (requirement R40), computed in double precision.
+     * Returns the componentwise backward error of a solution, computed in double precision.
      *
      * @param values values in entry order of the pattern of the last factorization (the analysed pattern before any)
      * @param x the solution
@@ -1931,7 +1930,7 @@ public final class LuFactorization implements AutoCloseable {
     }
 
     /**
-     * Returns an estimate of the 1-norm condition number of the equilibrated matrix {@code R A C} (requirement R19):
+     * Returns an estimate of the 1-norm condition number of the equilibrated matrix {@code R A C}:
      * Hager-Higham estimate of {@code ||(R A C)^-1||_1}, from 2 to 6 pairs of solves, times {@code ||R A C||_1}. When the
      * factorization armed refinement, the solves are refined, except all but the first one of each estimate on an exact
      * static factorization (no perturbed pivot, no fallback). A lower bound, usually within a factor 3. Costs a few
@@ -2116,7 +2115,7 @@ public final class LuFactorization implements AutoCloseable {
     /**
      * Returns whether a checked solve since the last factorization ended with a backward error above
      * {@value #REFINEMENT_FAILURE} (or not finite), refinement and the threshold-pivoting fallback included: the
-     * accuracy target (requirement R41) was missed and the caller should treat the solution as unreliable (R47). Not
+     * accuracy target was missed and the caller should treat the solution as unreliable. Not
      * seen on real data; possible with non-finite right-hand sides, or a fallback that finds no pivot or stays
      * inaccurate. Reset by the next factorization; unchecked solves (refinement not armed) never set it.
      */

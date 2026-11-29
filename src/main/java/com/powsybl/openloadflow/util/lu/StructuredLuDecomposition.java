@@ -13,7 +13,7 @@ import com.powsybl.openloadflow.lu.LuCounters;
 
 /**
  * LU decomposition with operations that use the structure of the matrix beyond the {@link LUDecomposition} contract,
- * implemented by the block LU decomposition (design decision D50). The Jacobian matrix of Open Load Flow uses them when
+ * implemented by the block LU decomposition. The Jacobian matrix of Open Load Flow uses them when
  * its decomposition implements this interface; other decompositions keep the plain contract.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
@@ -36,7 +36,7 @@ public interface StructuredLuDecomposition extends LUDecomposition {
     /**
      * Factorizes the current values of the current matrix, and keeps this factorization as the reference of the next
      * ones: from now on, {@link #update(boolean) update(false)} of this matrix (values and zeros changed, e.g. by a
-     * contingency) recomputes only the parts of the factors that depend on changed values (design decision D52). Meant
+     * contingency) recomputes only the parts of the factors that depend on changed values. Meant
      * for the base state of a security or sensitivity analysis, from which every contingency starts.
      *
      * @throws com.powsybl.math.matrix.MatrixException as {@link #update(boolean)}; there is then no reference
@@ -57,9 +57,9 @@ public interface StructuredLuDecomposition extends LUDecomposition {
     void solve(double[] columns, int columnCount, boolean transposed);
 
     /**
-     * Solves for several sparse right-hand sides and returns selected entries of the solutions only (design decision
-     * D55): only the parts of the factors on the paths from the non-zeros and from the requested entries are used, the
-     * other entries of the solutions are not computed. The requested entries are bitwise those of a dense solve.
+     * Solves for several sparse right-hand sides and returns selected entries of the solutions only: only the parts of
+     * the factors on the paths from the non-zeros and from the requested entries are used, the other entries of the
+     * solutions are not computed. The requested entries are bitwise those of a dense solve.
      *
      * @param rhsStart start of each right-hand side in {@code rhsIndex} and {@code rhsValue}, {@code rhsColumns + 1}
      *                 values

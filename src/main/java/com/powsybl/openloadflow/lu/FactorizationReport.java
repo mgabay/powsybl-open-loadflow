@@ -8,7 +8,7 @@
 package com.powsybl.openloadflow.lu;
 
 /**
- * Indicators of a numeric factorization (requirement R18), all computed on the virtually scaled matrix
+ * Indicators of a numeric factorization, all computed on the virtually scaled matrix
  * {@code R A C}, with power-of-2 row and column scale factors {@code R} and {@code C}.
  *
  * @param minScaledPivot smallest scaled magnitude of the pivots, before any perturbation

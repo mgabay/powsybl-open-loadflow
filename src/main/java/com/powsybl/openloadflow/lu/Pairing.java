@@ -10,7 +10,7 @@ package com.powsybl.openloadflow.lu;
 import java.util.Arrays;
 
 /**
- * Completion of the caller's pairing of columns with rows into a perfect matching (decision D11 of the design).
+ * Completion of the caller's pairing of columns with rows into a perfect matching.
  * <ol>
  *     <li>Pairs given by the caller are kept as they are (they need not be structural entries).</li>
  *     <li>Every remaining column whose diagonal entry is structural and whose diagonal row is still free is paired with

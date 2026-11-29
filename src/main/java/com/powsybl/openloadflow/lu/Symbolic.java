@@ -10,8 +10,7 @@ package com.powsybl.openloadflow.lu;
 import java.util.Arrays;
 
 /**
- * Symbolic factorization of the symmetrized kernel-block pattern, blocks numbered in elimination order (decisions D5
- * and D14 of the design).
+ * Symbolic factorization of the symmetrized kernel-block pattern, blocks numbered in elimination order.
  * <p>
  * The strict lower block pattern of {@code L}, stored by block columns with sorted rows, is also the strict upper
  * block pattern of {@code U} stored by block rows: the pattern is symmetrized, so one index array serves both, and the

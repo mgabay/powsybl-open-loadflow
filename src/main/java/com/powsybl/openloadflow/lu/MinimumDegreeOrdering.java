@@ -12,7 +12,7 @@ import java.util.Arrays;
 /**
  * Exact minimum degree ordering on the explicit elimination graph (W. F. Tinney and J. W. Walker, "Direct solutions of
  * sparse network equations by optimally ordered triangular factorization", Proc. IEEE 55(11), 1967: scheme 2),
- * followed by a postorder of the elimination tree (decision D13 of the design).
+ * followed by a postorder of the elimination tree.
  * <ul>
  *     <li>The degree of a node is the sum of the weights of its neighbors in the elimination graph (the number of
  *     kernel blocks it couples with). Ties are broken by the smallest level in the elimination tree, then by the
@@ -185,7 +185,7 @@ final class MinimumDegreeOrdering implements BlockOrdering {
      * <p>
      * Ties of minimum degree are broken by the smallest level, the height of the subtree the node would close in the
      * elimination tree (1 + the largest level of the eliminated nodes it was coupled with), then by the smallest node
-     * number (P4 of the design, the "minimum level" rule of A. Gomez and L. G. Franquelo, IEEE Trans. Power Systems
+     * number (the "minimum level" rule of A. Gomez and L. G. Franquelo, IEEE Trans. Power Systems
      * 3(1), 1988). On the RTE 6515 and 1888 Jacobians it lowers the elimination tree (84 to 70, 45 to 37 blocks) at
      * the same fill (+0.2% and +0.8% factor blocks), and the backward error of the unrefined solves by 5 to 50 times
      * on all the dumped classes (worst 3.8e-13 to 5.3e-14), with smaller growth (largest scaled |L| 630 to 256).

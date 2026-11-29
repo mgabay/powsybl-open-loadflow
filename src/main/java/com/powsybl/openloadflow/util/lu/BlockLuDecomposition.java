@@ -28,7 +28,7 @@ import java.util.Objects;
 
 /**
  * LU decomposition of a {@link BlockLuMatrix} with the block LU solver of {@link com.powsybl.openloadflow.lu}: the
- * generic adapter (decision D39 of the solver design), which only sees the matrix as it is filled.
+ * generic adapter, which only sees the matrix as it is filled.
  * <p>
  * Pairing of the columns (equations) with rows (static pivots):
  * <ul>
@@ -268,7 +268,7 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
             factorize(FactorizationMode.PARTIAL);
         } else {
             // a change of values and zeros (e.g. a contingency) does not depend on the factorizations before it: fresh
-            // scale factors (decision 16 of the solver design), as a partial factorization or a reference has
+            // scale factors, as a partial factorization or a reference has
             factorization.resetScaling();
             factorize(FactorizationMode.FULL);
         }
@@ -277,11 +277,10 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
     /**
      * {@inheritDoc}
      * <p>
-     * Fresh scale factors, so that the reference depends only on its values. The partial factorizations relative to
-     * it are the full factorizations with its scale factors on the unchanged rows and columns (decision D25 of the
-     * solver design), of values within {@link com.powsybl.openloadflow.lu.LuOptions#partialChangeTolerance()} of the
-     * given ones: their results depend only on the reference and the new values, not on the factorizations in
-     * between.
+     * Fresh scale factors, so that the reference depends only on its values. The partial factorizations relative to it
+     * are the full factorizations with its scale factors on the unchanged rows and columns, of values within {@link
+     * com.powsybl.openloadflow.lu.LuOptions#partialChangeTolerance()} of the given ones: their results depend only on
+     * the reference and the new values, not on the factorizations in between.
      */
     @Override
     public void factorizeReference() {

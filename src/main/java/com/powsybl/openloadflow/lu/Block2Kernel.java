@@ -9,7 +9,7 @@ package com.powsybl.openloadflow.lu;
 
 /**
  * 2x2 block kernel ({@code s = 2}): left-looking sparse block LU with static block pivots and partial pivoting inside
- * each diagonal block (decisions D16-D20 of the design). Blocks are stored column-major: entries {@code (0, 0)},
+ * each diagonal block. Blocks are stored column-major: entries {@code (0, 0)},
  * {@code (1, 0)}, {@code (0, 1)}, {@code (1, 1)} at offsets 0 to 3.
  * <p>
  * The elimination is the one of {@link Block1Kernel} with 2x2 blocks: {@code U(k, j) = X_k},

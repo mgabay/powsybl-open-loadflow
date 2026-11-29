@@ -112,9 +112,9 @@ class AsymmetricalAcEquationVariablePairing implements EquationVariablePairing<A
     }
 
     /**
-     * The zero and negative sequence voltages of a bus are two more 2x2 blocks (decision D7 of the block LU solver
-     * design: three sequence blocks per bus, rather than one 6x6 block), the other variables are grouped as by the
-     * positive sequence pairing.
+     * The zero and negative sequence voltages of a bus are two more 2x2 blocks (three sequence blocks per bus rather
+     * than one 6x6 block, the block LU solver having 2x2 kernels), the other variables are grouped as by the positive
+     * sequence pairing.
      */
     @Override
     public int getBlockGroup(AcVariableType variableType) {

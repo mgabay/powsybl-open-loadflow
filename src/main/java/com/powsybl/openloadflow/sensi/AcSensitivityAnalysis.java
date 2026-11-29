@@ -283,7 +283,7 @@ public class AcSensitivityAnalysis extends AbstractSensitivityAnalysis<AcVariabl
      * States of the factor groups: the solution of {@code J^T x = dF/dp} for each group, the right-hand side of the
      * group in its column.
      * <p>
-     * When the LU decomposition supports selected solves (design decision D55, block LU solver), only the rows read by
+     * When the LU decomposition supports selected solves (block LU solver), only the rows read by
      * the given factors (the variables of their function terms) are computed, from sparse right-hand sides: the
      * forward solve runs on the paths of the non-zeros of each column and the backward solve on the paths of the read
      * rows only. The part common to several columns (the slack participation of active power injections: the same

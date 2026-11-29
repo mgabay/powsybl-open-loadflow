@@ -10,7 +10,7 @@ package com.powsybl.openloadflow.lu;
 import java.util.Arrays;
 
 /**
- * Sparse LU with threshold partial pivoting (decision D23 of the design, step 3 of the fallback chain): the robust
+ * Sparse LU with threshold partial pivoting (last step of the fallback chain): the robust
  * factorization used, for the values of one factorization, when the static block factorization and refinement cannot
  * reach the accuracy target (e.g. more badly paired pivots than the perturbation correction handles).
  * <p>
@@ -22,7 +22,7 @@ import java.util.Arrays;
  * (keeping the analysis' structure when it is numerically acceptable), otherwise the largest. The matrix is
  * factorized scaled by the power-of-2 factors of the static factorization ({@code R A C}, exact), so that magnitudes
  * are compared on an equilibrated matrix. The pattern of the factors is dynamic: this class allocates while it
- * factorizes (a documented exception to the allocation-free steady state, requirement R20).
+ * factorizes (a documented exception to the allocation-free steady state).
  * <p>
  * Unrefined, it is less accurate than the static factorization on Open Load Flow Jacobians (backward errors up to
  * 2e-11 on the stressed dumps against 5e-14), so its solves are always refined (one step reaches 4e-16). "No acceptable

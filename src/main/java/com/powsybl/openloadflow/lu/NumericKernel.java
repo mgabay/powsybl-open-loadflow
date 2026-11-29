@@ -8,11 +8,11 @@
 package com.powsybl.openloadflow.lu;
 
 /**
- * Numeric kernel of a kernel block size (decision D16 of the design): numeric factorization and triangular solves on
+ * Numeric kernel of a kernel block size: numeric factorization and triangular solves on
  * internally numbered vectors. Solves are composed of four triangular primitives, each on all blocks or on a set of
- * blocks (sparse right-hand sides and selected outputs, decision D31). {@code U} is stored unnormalized (the rows of
+ * blocks (sparse right-hand sides and selected outputs). {@code U} is stored unnormalized (the rows of
  * {@code D U}), so the diagonal blocks are applied inside the {@code D U} solves rather than by a separate primitive.
- * Panel solves handle several right-hand sides at once (decision D30). Kernels work on primitive arrays only, so that
+ * Panel solves handle several right-hand sides at once. Kernels work on primitive arrays only, so that
  * another implementation (e.g. a SIMD or native backend) could be added without touching the analysis or the API, and
  * pass the same tests.
  *
@@ -29,7 +29,7 @@ interface NumericKernel {
      * @param values caller values in entry order
      * @param perturbationThreshold scaled pivot magnitude below which a pivot is perturbed (or reported)
      * @param perturbation whether tiny pivots are perturbed rather than reported
-     * @param blocks the block columns to compute, increasing, or null for all (a partial factorization, decision D25:
+     * @param blocks the block columns to compute, increasing, or null for all (a partial factorization:
      *               the other block columns must hold the factors of their final values, and the set must be closed
      *               towards the roots of the elimination tree, as a union of paths, so that every block column reads
      *               up-to-date factors)
@@ -47,7 +47,7 @@ interface NumericKernel {
     void refreshMaxL(Factors factors, int k);
 
     /**
-     * Solves {@code L z = y} in place on a set of blocks (split solve primitive, decision D42 of the design).
+     * Solves {@code L z = y} in place on a set of blocks (split solve primitive).
      *
      * @param y the vector in slot numbering
      * @param blocks the blocks to process, increasing, or null for all blocks; the blocks left out must hold zeros in

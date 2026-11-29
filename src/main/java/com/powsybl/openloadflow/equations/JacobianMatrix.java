@@ -1559,12 +1559,14 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      * @param outCount number of rows to return
      * @param out receives row {@code outRows[k]} of solution {@code r} at {@code out[r * outCount + k]}
      * @throws IllegalStateException if the decomposition does not support it (see {@link #supportsSelectedSolves()})
-     * @throws IllegalArgumentException if an index is out of range
+     * @throws IllegalArgumentException if an index is out of range, a count is negative or an array is shorter than its
+     *                                  count requires
      */
     public void solveTransposedSelected(int[] rhsStart, int[] rhsIndex, double[] rhsValue, int rhsColumns, int[] outRows, int outCount, double[] out) {
         if (!(getLUDecomposition() instanceof StructuredLuDecomposition decomposition)) {
             throw new IllegalStateException("The LU decomposition does not support selected solves");
         }
+        checkSelectedSolveArguments(rhsStart, rhsIndex, rhsValue, rhsColumns, outRows, outCount, out);
         int[] columnPositions;
         int[] rowPositions;
         if (mapping != null) {
@@ -1588,6 +1590,27 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             physicalOutIndex[k] = position(outRows[k], rowPositions, n);
         }
         decomposition.solveSparse(rhsStart, physicalRhsIndex, rhsValue, rhsColumns, physicalOutIndex, outCount, out, true);
+    }
+
+    /** Checks the counts and array lengths of {@link #solveTransposedSelected} (the indexes are checked when mapped). */
+    private static void checkSelectedSolveArguments(int[] rhsStart, int[] rhsIndex, double[] rhsValue, int rhsColumns, int[] outRows, int outCount,
+                                                    double[] out) {
+        if (rhsColumns < 0 || outCount < 0) {
+            throw new IllegalArgumentException("Negative count: " + rhsColumns + " right-hand sides, " + outCount + " rows");
+        }
+        if (rhsColumns > 0 && rhsStart.length < rhsColumns + 1) {
+            throw new IllegalArgumentException("Right-hand side start array too short: " + rhsStart.length + " < " + (rhsColumns + 1));
+        }
+        int nonZeroCount = rhsColumns > 0 ? rhsStart[rhsColumns] : 0;
+        if (nonZeroCount < 0 || rhsIndex.length < nonZeroCount || rhsValue.length < nonZeroCount) {
+            throw new IllegalArgumentException("Right-hand side arrays too short for " + nonZeroCount + " non-zeros");
+        }
+        if (outRows.length < outCount) {
+            throw new IllegalArgumentException("Row array too short: " + outRows.length + " < " + outCount);
+        }
+        if (out.length < (long) rhsColumns * outCount) {
+            throw new IllegalArgumentException("Output array too short: " + out.length + " < " + (long) rhsColumns * outCount);
+        }
     }
 
     private static int position(int index, int[] positions, int n) {
@@ -1727,7 +1750,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             rhsPositions = null;
             solutionPositions = null;
         }
-        checkRightHandSideSize(n, rhsPositions != null ? rhsPositions.length : size);
+        // the order of the system, not the size of the buffer: without positions, a buffer of the wrong size would be
+        // read with its own stride
+        checkRightHandSideSize(n, equationSystem.getIndex().getColumnCount());
         int columnCount = b.getColumnCount();
         if (columnCount == 0) {
             return;

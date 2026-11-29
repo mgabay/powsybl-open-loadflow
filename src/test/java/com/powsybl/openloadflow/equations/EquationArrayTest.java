@@ -125,6 +125,62 @@ class EquationArrayTest {
                      equationSystem2.getEquationArray(AcEquationType.BUS_TARGET_P).orElseThrow().getElement(1).eval());
     }
 
+    private static boolean[][] calculateDerActivity(EquationSystem<AcVariableType, AcEquationType> equationSystem) {
+        int rowCount = equationSystem.getIndex().getRowCount();
+        int columnCount = equationSystem.getIndex().getColumnCount();
+        boolean[][] activity = new boolean[rowCount][columnCount];
+        for (var eq : equationSystem.getIndex().getSortedSingleEquationsToSolve()) {
+            int column = eq.getColumn();
+            eq.derWithActivity((variable, value, hasActiveTerm, matrixElementIndex) -> {
+                activity[variable.getRow()][column] = hasActiveTerm;
+                return matrixElementIndex;
+            });
+        }
+        int[] valueIndex = new int[1];
+        for (var eq : equationSystem.getEquationArrays()) {
+            eq.derWithActivity((column, row, value, hasActiveTerm, matrixElementIndex) -> {
+                activity[row][column] = hasActiveTerm;
+                return valueIndex[0]++;
+            });
+        }
+        return activity;
+    }
+
+    /**
+     * Derivatives whose terms are all inactive are still emitted, and flagged as such, identically by single equations
+     * and equation arrays.
+     */
+    @Test
+    void testDerivativeActivity() {
+        Network network = EurostagTutorialExample1Factory.create();
+        LfNetwork lfNetwork = LfNetwork.load(network, new LfNetworkLoaderImpl(), new FirstSlackBusSelector()).get(0);
+        LfBranch branch = lfNetwork.getBranchById("NGEN_NHV1");
+        EquationSystem<AcVariableType, AcEquationType> equationSystem = createEquationSystem(lfNetwork);
+        EquationSystem<AcVariableType, AcEquationType> equationSystem2 = createEquationSystemUsingArrayEquations(lfNetwork);
+        boolean[][] allActive = calculateDerActivity(equationSystem);
+        assertTrue(allActive[0][0]);
+
+        // deactivate the side 1 flow of NGEN_NHV1, the only term of the balance of its bus 1
+        Equation<AcVariableType, AcEquationType> p1 = equationSystem.getEquation(branch.getBus1().getNum(), AcEquationType.BUS_TARGET_P).orElseThrow();
+        p1.getTerms().forEach(term -> term.setActive(false));
+        equationSystem2.getEquationArray(AcEquationType.BUS_TARGET_P).orElseThrow().getTermArrays().get(0)
+                .setTermElementActive(branch.getNum(), false);
+        boolean[][] activity = calculateDerActivity(equationSystem);
+        boolean[][] activity2 = calculateDerActivity(equationSystem2);
+        int column = p1.getColumn();
+        int deactivated = 0;
+        for (int row = 0; row < activity.length; row++) {
+            assertArrayEquals(activity[row], activity2[row], "row " + row);
+            for (int c = 0; c < activity[row].length; c++) {
+                if (allActive[row][c] && !activity[row][c]) {
+                    assertEquals(column, c);
+                    deactivated++;
+                }
+            }
+        }
+        assertTrue(deactivated > 0);
+    }
+
     /**
      * With SparseMatrixFactory, when calculating the Jacobian Matrix of an equation system with equation arrays,
      * all the terms are added in some order depending on the EquationDerivativeVector order (rows and columns do

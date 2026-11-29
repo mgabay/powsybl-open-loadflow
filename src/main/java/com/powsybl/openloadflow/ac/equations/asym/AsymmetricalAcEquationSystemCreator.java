@@ -12,6 +12,7 @@ import com.powsybl.iidm.network.TwoSides;
 import com.powsybl.openloadflow.ac.equations.*;
 import com.powsybl.openloadflow.equations.EquationSystem;
 import com.powsybl.openloadflow.equations.EquationTerm;
+import com.powsybl.openloadflow.equations.EquationVariablePairing;
 import com.powsybl.openloadflow.equations.SingleEquationTerm;
 import com.powsybl.openloadflow.network.*;
 import com.powsybl.openloadflow.util.ComplexPart;
@@ -27,6 +28,11 @@ public class AsymmetricalAcEquationSystemCreator extends AcEquationSystemCreator
 
     public AsymmetricalAcEquationSystemCreator(LfNetwork network, AcEquationSystemCreationParameters creationParameters) {
         super(network, creationParameters);
+    }
+
+    @Override
+    protected EquationVariablePairing<AcVariableType, AcEquationType> createVariablePairing() {
+        return new AsymmetricalAcEquationVariablePairing(super.createVariablePairing(), creationParameters.isValueBasedSequencePairing());
     }
 
     @Override

@@ -1286,7 +1286,16 @@ public class AcEquationSystemCreator {
         }
     }
 
+    /**
+     * Create the natural equation/variable pairing of the equation system, see {@link EquationVariablePairing}.
+     */
+    protected EquationVariablePairing<AcVariableType, AcEquationType> createVariablePairing() {
+        return new AcEquationVariablePairing(network);
+    }
+
     protected void create(EquationSystem<AcVariableType, AcEquationType> equationSystem) {
+        equationSystem.setVariablePairing(createVariablePairing());
+
         createBusesEquations(equationSystem);
         createMultipleSlackBusesEquations(equationSystem);
         createBranchesEquations(equationSystem);

@@ -175,6 +175,7 @@ public class DcEquationSystemCreator {
         createBuses(equationSystem);
         createBranches(equationSystem);
         createHvdcs(equationSystem);
+        equationSystem.setVariablePairing(new DcEquationVariablePairing(network, creationParameters));
 
         EquationSystemPostProcessor.findAll().forEach(pp -> pp.onCreate(equationSystem));
 

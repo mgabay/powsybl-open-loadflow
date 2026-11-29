@@ -27,6 +27,10 @@ public abstract class AbstractLoadFlowParameters<P extends AbstractLoadFlowParam
     protected MatrixFactory matrixFactory;
     protected OpenLoadFlowParameters.SlackDistributionFailureBehavior slackDistributionFailureBehavior = OpenLoadFlowParameters.SlackDistributionFailureBehavior.LEAVE_ON_SLACK_BUS;
 
+    // resolved from OpenLoadFlowParameters.JacobianNaturalPairingMode when created from the load flow parameters, false
+    // otherwise (no natural pairing, as for a JacobianMatrix created without this argument)
+    protected boolean jacobianNaturalPairing;
+
     protected AbstractLoadFlowParameters() {
         this(new LfNetworkParameters(), new SparseMatrixFactory());
     }
@@ -60,6 +64,19 @@ public abstract class AbstractLoadFlowParameters<P extends AbstractLoadFlowParam
 
     public P setSlackDistributionFailureBehavior(OpenLoadFlowParameters.SlackDistributionFailureBehavior slackDistributionFailureBehavior) {
         this.slackDistributionFailureBehavior = Objects.requireNonNull(slackDistributionFailureBehavior);
+        return (P) this;
+    }
+
+    /**
+     * @return true if the Jacobian is given to the linear solver with each equation paired with the variable it naturally
+     * determines on the diagonal (see {@link com.powsybl.openloadflow.equations.JacobianMatrix})
+     */
+    public boolean isJacobianNaturalPairing() {
+        return jacobianNaturalPairing;
+    }
+
+    public P setJacobianNaturalPairing(boolean jacobianNaturalPairing) {
+        this.jacobianNaturalPairing = jacobianNaturalPairing;
         return (P) this;
     }
 }

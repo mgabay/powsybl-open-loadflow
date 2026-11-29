@@ -42,7 +42,8 @@ public class AcLoadFlowContext extends AbstractLoadFlowContext<AcVariableType, A
             // available for a mapped structure, and fast decoupled builds its own matrices
             boolean preserveStructure = parameters.isPreserveJacobianStructure()
                     && NewtonRaphsonFactory.NAME.equals(parameters.getSolverFactory().getName());
-            jacobianMatrix = new AcJacobianMatrix(getEquationSystem(), parameters.getMatrixFactory(), network, preserveStructure);
+            jacobianMatrix = new AcJacobianMatrix(getEquationSystem(), parameters.getMatrixFactory(), network,
+                    parameters.isJacobianNaturalPairing(), preserveStructure);
         }
         return jacobianMatrix;
     }

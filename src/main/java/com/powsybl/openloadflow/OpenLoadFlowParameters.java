@@ -40,6 +40,7 @@ import com.powsybl.openloadflow.network.*;
 import com.powsybl.openloadflow.network.util.PreviousValueVoltageInitializer;
 import com.powsybl.openloadflow.network.util.UniformValueVoltageInitializer;
 import com.powsybl.openloadflow.network.util.VoltageInitializer;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import de.vandermeer.asciitable.AsciiTable;
 import de.vandermeer.asciitable.CWC_LongestWord;
 import org.slf4j.Logger;
@@ -280,6 +281,10 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
     public static final String JACOBIAN_NATURAL_PAIRING_PARAM_NAME = "jacobianNaturalPairing";
 
     public static final JacobianNaturalPairingMode JACOBIAN_NATURAL_PAIRING_DEFAULT_VALUE = JacobianNaturalPairingMode.AUTO;
+
+    public static final String LINEAR_SOLVER_PARAM_NAME = "linearSolver";
+
+    public static final LinearSolver LINEAR_SOLVER_DEFAULT_VALUE = LinearSolver.DEFAULT;
 
     public static final String ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME = "asymmetricalValueBasedSequencePairing";
 
@@ -587,6 +592,9 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         new Parameter(JACOBIAN_NATURAL_PAIRING_PARAM_NAME, ParameterType.STRING,
             "Give the linear solver the Jacobian with each equation paired on the diagonal with the variable it naturally determines",
             JACOBIAN_NATURAL_PAIRING_DEFAULT_VALUE.name(), getEnumPossibleValues(JacobianNaturalPairingMode.class), ParameterScope.TECHNICAL, SOLVER_CATEGORY_KEY),
+        new Parameter(LINEAR_SOLVER_PARAM_NAME, ParameterType.STRING,
+            "Linear solver of the Jacobian and of the other linear systems: the matrix factory of the provider (KLU by default), or the pure Java block LU solver",
+            LINEAR_SOLVER_DEFAULT_VALUE.name(), getEnumPossibleValues(LinearSolver.class), ParameterScope.TECHNICAL, SOLVER_CATEGORY_KEY),
         new Parameter(ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME, ParameterType.BOOLEAN,
             "Orient the natural pairs of the sequence current balances of the asymmetrical load flow from the Jacobian values",
             ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_DEFAULT_VALUE, ParameterScope.TECHNICAL, SOLVER_CATEGORY_KEY),
@@ -663,6 +671,32 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 "Preserve the Newton-Raphson Jacobian matrix structure when equations and variables are removed (e.g. lost buses), to avoid new symbolic LU analyses",
                 AcLoadFlowParameters.PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE, ParameterScope.TECHNICAL, NEWTON_RAPHSON_CATEGORY_KEY)
     );
+
+    /**
+     * Linear solver of the Jacobian matrices and of the other linear systems of the load flow, security and sensitivity
+     * analyses (admittance matrix, voltage initializers, outer loop sensitivities).
+     */
+    public enum LinearSolver {
+        /**
+         * The matrix factory given to the provider: the native sparse LU (KLU) by default.
+         */
+        DEFAULT,
+        /**
+         * The pure Java block LU solver ({@link BlockLuMatrixFactory}): static pivoting on the natural equation/variable
+         * pairing with 2x2 blocks per bus, partial factorizations of contingencies, structure changes (PV/PQ switches,
+         * lost buses) without a new symbolic analysis when the Jacobian structure is preserved, and selected solves for
+         * sensitivities. Singular matrices are reported as such, where KLU may return rounding-dominated solutions.
+         */
+        BLOCK_LU;
+
+        /**
+         * @param providerMatrixFactory the matrix factory given to the provider
+         * @return the matrix factory of this solver
+         */
+        public MatrixFactory selectMatrixFactory(MatrixFactory providerMatrixFactory) {
+            return this == BLOCK_LU ? new BlockLuMatrixFactory() : Objects.requireNonNull(providerMatrixFactory);
+        }
+    }
 
     /**
      * Whether the Jacobian is given to the LU decomposition with each equation paired on the diagonal with the variable
@@ -915,6 +949,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
     private boolean preserveJacobianStructure = AcLoadFlowParameters.PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE;
 
     private JacobianNaturalPairingMode jacobianNaturalPairing = JACOBIAN_NATURAL_PAIRING_DEFAULT_VALUE;
+
+    private LinearSolver linearSolver = LINEAR_SOLVER_DEFAULT_VALUE;
 
     private boolean asymmetricalValueBasedSequencePairing = ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_DEFAULT_VALUE;
 
@@ -1800,6 +1836,15 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         return this;
     }
 
+    public LinearSolver getLinearSolver() {
+        return linearSolver;
+    }
+
+    public OpenLoadFlowParameters setLinearSolver(LinearSolver linearSolver) {
+        this.linearSolver = Objects.requireNonNull(linearSolver);
+        return this;
+    }
+
     public boolean isAsymmetricalValueBasedSequencePairing() {
         return asymmetricalValueBasedSequencePairing;
     }
@@ -1955,6 +2000,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         config.getOptionalStringProperty(NETWORK_CACHE_SCOPE_PARAM_NAME).ifPresent(this::setNetworkCacheScope);
         config.getOptionalBooleanProperty(PRESERVE_JACOBIAN_STRUCTURE_PARAM_NAME).ifPresent(this::setPreserveJacobianStructure);
         config.getOptionalEnumProperty(JACOBIAN_NATURAL_PAIRING_PARAM_NAME, JacobianNaturalPairingMode.class).ifPresent(this::setJacobianNaturalPairing);
+        config.getOptionalEnumProperty(LINEAR_SOLVER_PARAM_NAME, LinearSolver.class).ifPresent(this::setLinearSolver);
         config.getOptionalBooleanProperty(ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME).ifPresent(this::setAsymmetricalValueBasedSequencePairing);
     }
 
@@ -2142,6 +2188,8 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 .ifPresent(prop -> this.setPreserveJacobianStructure(Boolean.parseBoolean(prop)));
         Optional.ofNullable(properties.get(JACOBIAN_NATURAL_PAIRING_PARAM_NAME))
                 .ifPresent(prop -> this.setJacobianNaturalPairing(JacobianNaturalPairingMode.valueOf(prop)));
+        Optional.ofNullable(properties.get(LINEAR_SOLVER_PARAM_NAME))
+                .ifPresent(prop -> this.setLinearSolver(LinearSolver.valueOf(prop)));
         Optional.ofNullable(properties.get(ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME))
                 .ifPresent(prop -> this.setAsymmetricalValueBasedSequencePairing(Boolean.parseBoolean(prop)));
         return this;
@@ -2235,6 +2283,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
         map.put(NETWORK_CACHE_SCOPE_PARAM_NAME, networkCacheScope);
         map.put(PRESERVE_JACOBIAN_STRUCTURE_PARAM_NAME, preserveJacobianStructure);
         map.put(JACOBIAN_NATURAL_PAIRING_PARAM_NAME, jacobianNaturalPairing);
+        map.put(LINEAR_SOLVER_PARAM_NAME, linearSolver);
         map.put(ASYMMETRICAL_VALUE_BASED_SEQUENCE_PAIRING_PARAM_NAME, asymmetricalValueBasedSequencePairing);
         return map;
     }
@@ -2439,8 +2488,9 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
     }
 
     public static AcLoadFlowParameters createAcParameters(LoadFlowParameters parameters, OpenLoadFlowParameters parametersExt,
-                                                          MatrixFactory matrixFactory, GraphConnectivityFactory<LfBus, LfBranch> connectivityFactory,
+                                                          MatrixFactory providerMatrixFactory, GraphConnectivityFactory<LfBus, LfBranch> connectivityFactory,
                                                           boolean breakers, boolean forceA1Var) {
+        MatrixFactory matrixFactory = parametersExt.getLinearSolver().selectMatrixFactory(providerMatrixFactory);
         SlackBusSelector slackBusSelector = SlackBusSelector.fromMode(parametersExt.getSlackBusSelectionMode(), parametersExt.getSlackBusesIds(),
                 parametersExt.getPlausibleActivePowerLimit(), parametersExt.getMostMeshedSlackBusSelectorMaxNominalVoltagePercentile(), parametersExt.getSlackBusCountryFilter());
 
@@ -2493,8 +2543,9 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
     }
 
     public static DcLoadFlowParameters createDcParameters(LoadFlowParameters parameters, OpenLoadFlowParameters parametersExt,
-                                                          MatrixFactory matrixFactory, GraphConnectivityFactory<LfBus, LfBranch> connectivityFactory,
+                                                          MatrixFactory providerMatrixFactory, GraphConnectivityFactory<LfBus, LfBranch> connectivityFactory,
                                                           boolean forcePhaseControlOffAndAddAngle1Var) {
+        MatrixFactory matrixFactory = parametersExt.getLinearSolver().selectMatrixFactory(providerMatrixFactory);
         SlackBusSelector slackBusSelector = SlackBusSelector.fromMode(parametersExt.getSlackBusSelectionMode(), parametersExt.getSlackBusesIds(),
                 parametersExt.getPlausibleActivePowerLimit(), parametersExt.getMostMeshedSlackBusSelectorMaxNominalVoltagePercentile(), parametersExt.getSlackBusCountryFilter());
 
@@ -2692,6 +2743,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 Objects.equals(extension1.getNetworkCacheScope(), extension2.getNetworkCacheScope()) &&
                 extension1.isPreserveJacobianStructure() == extension2.isPreserveJacobianStructure() &&
                 extension1.getJacobianNaturalPairing() == extension2.getJacobianNaturalPairing() &&
+                extension1.getLinearSolver() == extension2.getLinearSolver() &&
                 extension1.isAsymmetricalValueBasedSequencePairing() == extension2.isAsymmetricalValueBasedSequencePairing();
     }
 
@@ -2783,6 +2835,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
                 .setNetworkCacheScope(extension.getNetworkCacheScope())
                 .setPreserveJacobianStructure(extension.isPreserveJacobianStructure())
                 .setJacobianNaturalPairing(extension.getJacobianNaturalPairing())
+                .setLinearSolver(extension.getLinearSolver())
                 .setAsymmetricalValueBasedSequencePairing(extension.isAsymmetricalValueBasedSequencePairing());
     }
 

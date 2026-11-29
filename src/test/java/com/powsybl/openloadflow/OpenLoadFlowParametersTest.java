@@ -566,7 +566,7 @@ class OpenLoadFlowParametersTest {
                 "forceTargetQInReactiveLimits=false, disableInconsistentVoltageControls=false, extrapolateReactiveLimits=false, startWithFrozenACEmulation=false, " +
                 "generatorsWithZeroMwTargetAreNotStarted=true, incrementalShuntControlOuterLoopMaxSectionShift=3, fixVoltageTargets=false, acDcNetwork=false, " +
                 "allowNonLinearShuntZeroSection=true, networkVariantPoolSize=20, networkCacheScope=null, preserveJacobianStructure=false, " +
-                "jacobianNaturalPairing=AUTO, asymmetricalValueBasedSequencePairing=false)",
+                "jacobianNaturalPairing=AUTO, linearSolver=DEFAULT, asymmetricalValueBasedSequencePairing=false)",
                 parameters.toString());
     }
 

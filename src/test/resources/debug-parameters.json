@@ -106,6 +106,7 @@
         "networkCacheScope" : null,
         "preserveJacobianStructure" : false,
         "jacobianNaturalPairing" : "AUTO",
+        "linearSolver" : "DEFAULT",
         "asymmetricalValueBasedSequencePairing" : false
       }
     }

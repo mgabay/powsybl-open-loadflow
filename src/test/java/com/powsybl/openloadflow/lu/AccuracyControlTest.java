@@ -404,6 +404,33 @@ class AccuracyControlTest {
     }
 
     @Test
+    void backwardErrorSafeguardIsPerRow() {
+        // (a) rows of very different magnitudes: the small row keeps its componentwise denominator (a global threshold,
+        // relative to ||A|| ||x||, would replace it by the normwise one and hide the error of that row)
+        CscMatrix diag = LuFactorizationTest.matrix(new double[][] {{1e10, 0}, {0, 1}});
+        double[] x = {1, 1.1e-12};
+        double[] b = {1e10, 1e-12};
+        double expected = Math.abs(b[1] - x[1]) / (Math.abs(x[1]) + Math.abs(b[1])); // 0.0476: a 10% error on x_2
+        // (b) voltage target-like row with x_2 = b_2 = 0 and a tiny coupling: the componentwise ratio would be 1, the
+        // row's normwise denominator (|a_21| + |a_22|) ||x|| gives the meaningful 1e-20
+        CscMatrix target = LuFactorizationTest.matrix(new double[][] {{2, 1}, {1e-20, 1}});
+        double[] xt = {1, 0};
+        double[] bt = {2, 0};
+        double expectedTarget = 1e-20 / (1e-20 + 1);
+        for (Object[] c : new Object[][] {{diag, x, b, expected}, {target, xt, bt, expectedTarget}}) {
+            CscMatrix m = (CscMatrix) c[0];
+            double[] xx = (double[]) c[1];
+            double[] bb = (double[]) c[2];
+            double e = (double) c[3];
+            LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.none(2), LuOptions.DEFAULT);
+            try (LuFactorization f = a.newFactorization()) {
+                assertEquals(e, f.backwardError(m.values(), xx, bb, false), 1e-15 * e);
+                assertEquals(e, Accuracy.backwardError(m.toDense(), xx, bb, false), 1e-15 * e);
+            }
+        }
+    }
+
+    @Test
     void publicBackwardErrorMatchesOracle() {
         Random random = new Random(23);
         RandomSystems.Case c = RandomSystems.generate(random, RandomSystems.Params.DEFAULT.withMaxItems(20));

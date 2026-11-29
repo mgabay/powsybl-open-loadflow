@@ -420,10 +420,9 @@ public final class LuFactorization implements AutoCloseable {
     /**
      * Componentwise backward error of {@code x} for {@code op(A) x = b} (requirement R40), also leaving the residual
      * {@code b - op(A) x} in {@code r}: {@code max_i |r_i| / (|A| |x| + |b|)_i}, where rows whose denominator is
-     * below {@code 1000 n eps} times the normwise one {@code ||A||_inf ||x||_inf + ||b||_inf} use
-     * {@code ||A_i||_inf ||x||_inf + |b_i|} instead (Arioli, Demmel and Duff, 1989: e.g. a voltage target row with
-     * {@code x_i = b_i = 0} would otherwise give a meaningless ratio). Plain double arithmetic: resolves backward errors
-     * down to about 1e-16.
+     * below {@code 1000 n eps} times their normwise one {@code ||A_i||_inf ||x||_inf + |b_i|} use the latter instead
+     * (Arioli, Demmel and Duff, 1989: e.g. a voltage target row with {@code x_i = b_i = 0} would otherwise give a
+     * meaningless ratio). Plain double arithmetic: resolves backward errors down to about 1e-16.
      */
     private double backwardError(double[] values, double[] x, double[] b, boolean transposed, double[] r) {
         CscPattern pattern = analysis.entryMap.pattern;
@@ -463,21 +462,18 @@ public final class LuFactorization implements AutoCloseable {
             }
         }
         double xNorm = 0;
-        double bNorm = 0;
-        double aNorm = 0;
         for (int i = 0; i < n; i++) {
             xNorm = Math.max(xNorm, Math.abs(x[i]));
-            bNorm = Math.max(bNorm, Math.abs(b[i]));
-            aNorm = Math.max(aNorm, rowAbsSum[i]);
         }
-        double threshold = 1000 * n * 0x1.0p-53 * (aNorm * xNorm + bNorm);
+        double factor = 1000 * n * 0x1.0p-52;
         double berr = 0;
         for (int i = 0; i < n; i++) {
             double ri = Math.abs(r[i]);
             if (ri != 0 || Double.isNaN(r[i])) {
                 double den = denominator[i] + Math.abs(b[i]);
-                if (den < threshold) {
-                    den = rowAbsSum[i] * xNorm + Math.abs(b[i]);
+                double rowNormwise = rowAbsSum[i] * xNorm + Math.abs(b[i]);
+                if (den < factor * rowNormwise) {
+                    den = rowNormwise;
                 }
                 double ratio = ri / den;
                 berr = ratio > berr || Double.isNaN(ratio) ? ratio : berr;

@@ -389,6 +389,7 @@ class BlockLuDecompositionTest {
         }
     }
 
+    /** Use after close fails with {@link MatrixException}, as with the other decompositions of powsybl-core. */
     @Test
     void testClosed() {
         Matrix m = new BlockLuMatrixFactory().create(1, 1, 1);
@@ -396,8 +397,43 @@ class BlockLuDecompositionTest {
         LUDecomposition lu = m.decomposeLU();
         lu.close();
         double[] b = {1};
-        assertThrows(IllegalStateException.class, () -> lu.solve(b));
-        assertThrows(IllegalStateException.class, lu::update);
+        assertThrows(MatrixException.class, () -> lu.solve(b));
+        assertThrows(MatrixException.class, () -> lu.solveTransposed(b));
+        assertThrows(MatrixException.class, () -> lu.solve(new DenseMatrix(1, 1, new double[1])));
+        assertThrows(MatrixException.class, lu::update);
+        assertThrows(MatrixException.class, () -> lu.update(true));
+    }
+
+    /**
+     * Solves after a failed update fail with {@link MatrixException} (found by the adversarial review of phase 1: the
+     * solver's {@link IllegalStateException} leaked), until a successful update.
+     */
+    @Test
+    void testSolveAfterFailedUpdate() {
+        Matrix m = new BlockLuMatrixFactory().create(2, 2, 4);
+        int i00 = m.addAndGetIndex(0, 0, 4);
+        int i10 = m.addAndGetIndex(1, 0, 2);
+        int i01 = m.addAndGetIndex(0, 1, 1);
+        int i11 = m.addAndGetIndex(1, 1, 3);
+        try (LUDecomposition lu = m.decomposeLU()) {
+            // singular values
+            m.setAtIndex(i11, 1);
+            m.setAtIndex(i01, 2);
+            assertThrows(MatrixException.class, () -> lu.update(false));
+            assertThrows(MatrixException.class, () -> lu.solve(new double[2]));
+            assertThrows(MatrixException.class, () -> lu.solveTransposed(new double[2]));
+            assertThrows(MatrixException.class, () -> lu.solve(new DenseMatrix(2, 1, new double[2])));
+            assertThrows(MatrixException.class, () -> lu.solveTransposed(new DenseMatrix(2, 1, new double[2])));
+            // regular again: [[4, 1], [2, 3]] x = [5, 5] gives x = [1, 1]
+            m.setAtIndex(i11, 3);
+            m.setAtIndex(i01, 1);
+            m.setAtIndex(i00, 4);
+            m.setAtIndex(i10, 2);
+            lu.update(false);
+            double[] x = {5, 5};
+            lu.solve(x);
+            assertArrayEquals(new double[] {1, 1}, x, 1e-15);
+        }
     }
 
     @Test

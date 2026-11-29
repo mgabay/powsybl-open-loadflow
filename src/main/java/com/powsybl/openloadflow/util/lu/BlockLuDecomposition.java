@@ -65,6 +65,10 @@ final class BlockLuDecomposition implements LUDecomposition {
 
     private final LuFactorization factorization;
 
+    /** Whether the last factorization succeeded (solves need it), and whether the decomposition is closed. */
+    private boolean factorized;
+    private boolean closed;
+
     /** Whether the accuracy miss of the current factorization has been logged. */
     private boolean accuracyMissLogged;
 
@@ -126,11 +130,13 @@ final class BlockLuDecomposition implements LUDecomposition {
 
     private void factorize() {
         accuracyMissLogged = false;
+        factorized = false;
         try {
             factorization.factorize(analysis.entryMap(), matrix.getValues());
         } catch (LuException e) {
             throw toMatrixException(e);
         }
+        factorized = true;
         if (LOGGER.isDebugEnabled()) {
             FactorizationReport report = factorization.report();
             if (report.refinementArmed()) {
@@ -145,11 +151,12 @@ final class BlockLuDecomposition implements LUDecomposition {
      * <p>
      * Computes a new numeric factorization of the current values, whatever {@code allowIncrementalUpdate}.
      *
-     * @throws MatrixException if entries have been added to the matrix since the decomposition, or if the matrix is
-     *                         numerically singular or has a non-finite value
+     * @throws MatrixException if entries have been added to the matrix since the decomposition, if the matrix is
+     *                         numerically singular or has a non-finite value, or if the decomposition is closed
      */
     @Override
     public void update(boolean allowIncrementalUpdate) {
+        checkOpen();
         if (matrix.getValueCount() != valueCount) {
             throw new MatrixException("Elements have been added to the sparse matrix since initial decomposition");
         }
@@ -168,6 +175,7 @@ final class BlockLuDecomposition implements LUDecomposition {
 
     private void solve(double[] b, boolean transposed) {
         Objects.requireNonNull(b);
+        checkUsable();
         checkLength(b.length);
         // solves do not throw solver exceptions: failures are detected by the factorization
         if (transposed) {
@@ -190,6 +198,7 @@ final class BlockLuDecomposition implements LUDecomposition {
 
     private void solve(DenseMatrix b, boolean transposed) {
         Objects.requireNonNull(b);
+        checkUsable();
         int n = analysis.size();
         checkLength(b.getRowCount());
         int columns = b.getColumnCount();
@@ -210,6 +219,24 @@ final class BlockLuDecomposition implements LUDecomposition {
             for (int i = 0; i < n; i++) {
                 b.set(i, j, denseBuffer[j * n + i]);
             }
+        }
+    }
+
+    /**
+     * Failures are reported as {@link MatrixException}, as by the other decompositions of powsybl-core, rather than by
+     * the solver's {@link IllegalStateException}: after a failed update the decomposition has no valid factorization
+     * until the next successful one, and after {@link #close()} it cannot be used.
+     */
+    private void checkUsable() {
+        checkOpen();
+        if (!factorized) {
+            throw new MatrixException("No valid LU decomposition: the last update failed");
+        }
+    }
+
+    private void checkOpen() {
+        if (closed) {
+            throw new MatrixException("LU decomposition closed");
         }
     }
 
@@ -244,6 +271,7 @@ final class BlockLuDecomposition implements LUDecomposition {
 
     @Override
     public void close() {
+        closed = true;
         factorization.close();
     }
 }

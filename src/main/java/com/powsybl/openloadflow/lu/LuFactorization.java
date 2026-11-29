@@ -167,6 +167,15 @@ public final class LuFactorization implements AutoCloseable {
     private double[] estimatorRowScale;
     private double[] estimatorColScale;
 
+    /** Index of the next solve of the current Hager-Higham estimate (see {@link #solveScaled}). */
+    private int estimateSolveIndex;
+
+    /**
+     * Number of passes of the iterated equilibration of the last condition estimate (0 when the power-of-2 scaling was
+     * conclusive), for tests.
+     */
+    int lastEquilibrationPasses;
+
     // sparse solve workspaces, allocated at first use: slot vector (all zero between solves), block marks and lists
     private double[] sparseY;
     private int[] blockMark;
@@ -596,7 +605,7 @@ public final class LuFactorization implements AutoCloseable {
         // (requirement R46); the backward error cannot tell them apart, the condition number can
         // the estimate's refined solves are the only ones between the two reads of the failure counter
         long failuresBefore = counters.refinementFailures;
-        conditionEstimate = estimateCondition(snapshot);
+        conditionEstimate = estimateCondition(snapshot, true);
         if (fallback == null && counters.refinementFailures > failuresBefore) {
             // the estimate's refined solves could not reach the accuracy target and the fallback did not take over (it
             // found no pivot): the solves are not those of the matrix (beyond the correction's rank, those of the
@@ -686,7 +695,7 @@ public final class LuFactorization implements AutoCloseable {
      */
     private void judgeFallback(long start, String context) {
         long failuresBefore = counters.refinementFailures;
-        conditionEstimate = estimateCondition(snapshot);
+        conditionEstimate = estimateCondition(snapshot, true);
         if (counters.refinementFailures > failuresBefore) {
             fail(start);
             throw new SingularMatrixException("Singular matrix: the refinement of the threshold pivoting solves does not converge"
@@ -1864,9 +1873,10 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Returns an estimate of the 1-norm condition number of the equilibrated matrix {@code R A C} (requirement R19):
-     * Hager-Higham estimate of {@code ||(R A C)^-1||_1}, from 2 to 6 pairs of solves (refined when the factorization
-     * armed refinement), times {@code ||R A C||_1}. A lower bound, usually within a factor 3. Costs a few solves;
-     * allocates only at the first call.
+     * Hager-Higham estimate of {@code ||(R A C)^-1||_1}, from 2 to 6 pairs of solves, times {@code ||R A C||_1}. When the
+     * factorization armed refinement, the solves are refined, except all but the first one of each estimate on an exact
+     * static factorization (no perturbed pivot, no fallback). A lower bound, usually within a factor 3. Costs a few
+     * solves; allocates only at the first call.
      * <p>
      * The condition number depends on the row and column scaling while singularity does not: a regular matrix with
      * rows and columns scaled over many orders of magnitude has a large condition number unless the scaling is undone,
@@ -1879,7 +1889,12 @@ public final class LuFactorization implements AutoCloseable {
      * Jacobians with voltage target rows (a single entry) are not fully indecomposable, but the iteration still reaches
      * the 10% criterion in 16 to 24 passes on the RTE 1888 and 6515 matrices, and random matrices scaled by factors
      * over 16 orders of magnitude get estimates of at most 3.5e7.
-     *
+     * <p>
+     * The singularity verdict of a factorization uses the same estimate, but stops at the power-of-2 scale factors of the
+     * factorization when they already support a regular verdict (an estimate in any scaling bounds the best-scaling one
+     * from above): its {@link FactorizationReport#conditionEstimate()} can then exceed this one (6 to 24 times on real
+     * Jacobians).
+     * <p>
      * Like any refined solve, the estimate's solves replace the factorization by the threshold-pivoting fallback if
      * they cannot reach the accuracy target (not seen when the factorization checked its singularity already).
      *
@@ -1898,14 +1913,24 @@ public final class LuFactorization implements AutoCloseable {
         double berr = lastBackwardError;
         int steps = lastRefinementSteps;
         boolean missed = accuracyTargetMissed;
-        double estimate = estimateCondition(summedValues(map, values));
+        double estimate = estimateCondition(summedValues(map, values), false);
         lastBackwardError = berr;
         lastRefinementSteps = steps;
         accuracyTargetMissed = missed;
         return estimate;
     }
 
-    private double estimateCondition(double[] values) {
+    /**
+     * Condition estimate of the values of the last factorization, as {@link #conditionEstimate(double[])} describes,
+     * except that a verdict ({@code lazy}) first tries the power-of-2 scaling of the factorization. An estimate in any
+     * scaling bounds the best-scaling one from above (up to the lower-bound nature of Hager-Higham, shared by both): when
+     * it is below the singularity threshold and reliable ({@code eps x growth x estimate <= }
+     * {@value #ESTIMATE_RELIABILITY}), it supports the regular verdict as well, and the iterated equilibration, which takes
+     * 16 to 43 passes over the matrix on real Jacobians, is only run to rescue a matrix that looks singular or unreliable
+     * because of its scaling. On the dumped RTE 1888 and 6515 matrices the power-of-2 estimate is 6 to 24 times the
+     * equilibrated one, and below the threshold on every armed factorization (6.5e7 to 2.4e11).
+     */
+    private double estimateCondition(double[] values, boolean lazy) {
         ensureRefinementWorkspaces();
         int n = analysis.n;
         if (estimatorX == null) {
@@ -1916,7 +1941,24 @@ public final class LuFactorization implements AutoCloseable {
             estimatorColScale = new double[n];
         }
         counters.conditionEstimates++;
+        System.arraycopy(rowScale, 0, estimatorRowScale, 0, n);
+        System.arraycopy(colScale, 0, estimatorColScale, 0, n);
+        lastEquilibrationPasses = 0;
+        if (lazy) {
+            double estimate = scaledEstimate(values);
+            // the fallback has no reliability test of its own (its growth is bounded per step): growth 1
+            double growth = fallback != null ? 1 : Math.max(factors.maxL, 1 / factors.reciprocalPivotGrowth());
+            if (estimate <= options.singularConditionThreshold() && EPS * growth * estimate <= ESTIMATE_RELIABILITY) {
+                return estimate;
+            }
+        }
         equilibrate(values);
+        return scaledEstimate(values);
+    }
+
+    /** {@code ||R A C||_1} times the Hager-Higham estimate of {@code ||(R A C)^-1||_1}, with the estimator scale factors. */
+    private double scaledEstimate(double[] values) {
+        int n = analysis.n;
         CscPattern pattern = currentPattern();
         double norm = 0;
         for (int j = 0; j < n; j++) {
@@ -1926,6 +1968,7 @@ public final class LuFactorization implements AutoCloseable {
             }
             norm = Math.max(norm, sum * estimatorColScale[j]);
         }
+        estimateSolveIndex = 0;
         return norm * ConditionEstimator.inverseNorm1(n, scaledSolver, estimatorX, estimatorZ, estimatorSign);
     }
 
@@ -1936,8 +1979,6 @@ public final class LuFactorization implements AutoCloseable {
     private void equilibrate(double[] values) {
         CscPattern pattern = currentPattern();
         int n = pattern.n;
-        System.arraycopy(rowScale, 0, estimatorRowScale, 0, n);
-        System.arraycopy(colScale, 0, estimatorColScale, 0, n);
         double[] rowNorms = residual; // workspaces free during the estimate's setup
         double[] colNorms = denominator;
         for (int iteration = 0; iteration < MAX_EQUILIBRATION_ITERATIONS; iteration++) {
@@ -1959,6 +2000,7 @@ public final class LuFactorization implements AutoCloseable {
             if (converged) {
                 break;
             }
+            lastEquilibrationPasses++;
             for (int k = 0; k < n; k++) {
                 if (rowNorms[k] > 0 && Double.isFinite(rowNorms[k])) {
                     estimatorRowScale[k] /= Math.sqrt(rowNorms[k]);
@@ -1977,7 +2019,13 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * {@code v <- (R A C)^-1 v = C^-1 A^-1 R^-1 v}, or {@code v <- (R A C)^-T v = R^-1 A^-T C^-1 v}, with the scale
-     * factors of the condition estimate, through refined solves when refinement is armed.
+     * factors of the condition estimate. When refinement is armed, the first solve of each estimate is refined, and the
+     * others too unless the factorization is an exact static one (no perturbed pivot, no fallback): its unrefined solves
+     * have backward errors of about 5e-14 at most on real armed factorizations, far more than the digit an estimate
+     * needs, and whether refinement converges, which decides the fallback in {@link #checkStaticFactorization}, depends
+     * on the matrix and its factors, not on the right-hand side, so that one refined solve tells it. With perturbed
+     * pivots (beyond the correction rank the solves are those of the perturbed matrix) or with the fallback (whose
+     * verdict is that refinement does not converge), every solve is refined.
      */
     private void solveScaled(double[] v, boolean transposed) {
         int n = analysis.n;
@@ -1986,7 +2034,9 @@ public final class LuFactorization implements AutoCloseable {
         for (int i = 0; i < n; i++) {
             v[i] /= before[i];
         }
-        if (refinementArmed && snapshotValid) {
+        boolean first = estimateSolveIndex++ == 0;
+        boolean exactStatic = fallback == null && factors.perturbed == 0;
+        if (refinementArmed && snapshotValid && (first || !exactStatic)) {
             solveRefined(v, transposed);
         } else {
             solveUnrefined(v, transposed);

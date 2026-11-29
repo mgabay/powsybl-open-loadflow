@@ -66,18 +66,28 @@
  *     pivot, or by the condition estimate below. Real data
  *     never needed it (smallest scaled pivot 1.1e-5); synthetic matrices with badly scaled rows and columns or a
  *     singular leading block do.</li>
- *     <li>Singularity: when a pivot was perturbed or the smallest scaled pivot is below 1e-8, the matrix is reported
- *     singular if the correction of the perturbations is singular, or if its 1-norm condition number, estimated
- *     (Hager-Higham) with exact solves on the 1-norm equilibrated matrix, exceeds 1e12. On synthetic power-flow
- *     matrices with a lost angle reference {@code theta_ref - (1 - delta) theta_k}, the estimate is above 1.6e16 for
- *     {@code delta = 0}, in [1.5e13, 1.6e14] for 1e-12 and below 1.4e10 for 1e-8, against 15 to 800 for regular grids
- *     and at most 3.5e7 for random regular matrices with scale factors over 16 orders of magnitude. The backward error
- *     is never the criterion: singular systems are solved with tiny backward errors. A diverging Newton iterate that
- *     crosses both thresholds is reported singular instead of iterating further. With perturbed pivots, a singular
- *     verdict is confirmed by the threshold partial pivoting factorization, whose growth is bounded (at most 11 per
- *     elimination step): a static pairing with exact zeros on its pivots (e.g. a structure mapped onto a reference
- *     one) gives factors with a growth up to 1e8, which made the correction or the estimate report regular matrices
- *     singular.</li>
+ *     <li>Singularity: whenever refinement is armed (a pivot perturbed, the smallest scaled pivot below 1e-8, or the
+ *     growth indicators beyond their thresholds: an exactly zero pivot computed with a growth of 1e7 to 1e12 comes out
+ *     as rounding noise around 1e-9 to 1e-6, above the pivot thresholds), the matrix is reported singular if the
+ *     correction of the perturbations is singular, or if its 1-norm condition number, estimated (Hager-Higham) with
+ *     exact solves on the 1-norm equilibrated matrix, exceeds 1e12. Real data arms refinement, hence runs the
+ *     estimate, on about 4% of the factorizations. On synthetic power-flow matrices with a lost angle reference {@code theta_ref - (1 - delta) theta_k}, the
+ *     estimate is above 1.6e16 for {@code delta = 0}, in [1.5e13, 1.6e14] for 1e-12 and below 1.4e10 for 1e-8, against
+ *     15 to 800 for regular grids and at most 3.5e7 for random regular matrices with scale factors over 16 orders of
+ *     magnitude. The backward error is never the criterion: singular systems are solved with tiny backward errors. A
+ *     diverging Newton iterate that crosses both thresholds is reported singular instead of iterating further.</li>
+ *     <li>The static factorization does not decide alone when it is doubtful: a singular verdict with perturbed pivots
+ *     (a static pairing with exact zeros on its pivots, e.g. a structure mapped onto a reference one, gives factors
+ *     with a growth up to 1e8 and more, which made the correction or the estimate report regular matrices singular), a
+ *     regular verdict whose estimate the growth makes unreliable ({@code eps x growth x estimate > 1}, below 0.1 on
+ *     real data), and an
+ *     elimination of finite values that overflows (a cascade of perturbed pivots). The matrix is then factorized with
+ *     threshold partial pivoting, whose growth per elimination step is bounded by 11, and its verdict decides: singular
+ *     if it finds no pivot or if the condition estimate with its solves exceeds 1e12.</li>
+ *     <li>Scaling: the verdict does not depend on power-of-2 row and column scale factors within 1e-8..1e8 (entry
+ *     factors). Beyond, for matrices that are not fully indecomposable (e.g. block triangular), no equilibration is
+ *     canonical and the estimate can exceed the threshold: a regular 4x4 block triangular matrix scaled by factors
+ *     2^-40..2^41 gets an estimate of 2e14 and is reported singular.</li>
  * </ul>
  * All thresholds are {@link com.powsybl.openloadflow.lu.LuOptions options}.
  *

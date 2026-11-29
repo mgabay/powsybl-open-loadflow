@@ -56,7 +56,7 @@ class LowRankCorrectionTest {
                     correction.add(r, c, delta);
                 }
             }
-            assertTrue(correction.prepare(dense(m)));
+            assertTrue(correction.prepare(dense(m), 0));
             for (boolean transposed : new boolean[] {false, true}) {
                 double[] b = new double[n];
                 for (int i = 0; i < n; i++) {
@@ -81,11 +81,14 @@ class LowRankCorrectionTest {
         double[][] m = {{2, 1}, {1, 1}};
         LowRankCorrection correction = new LowRankCorrection(2);
         correction.add(0, 0, 1);
-        assertFalse(correction.prepare(dense(m)));
-        // a regular A with the same M: A = [[1.5, 1], [1, 1]]
+        assertFalse(correction.prepare(dense(m), 0));
+        // a regular A with the same M: A = [[1.5, 1], [1, 1]], capacitance pivot 1/2
         LowRankCorrection regular = new LowRankCorrection(2);
         regular.add(0, 0, 0.5);
-        assertTrue(regular.prepare(dense(m)));
+        assertTrue(regular.prepare(dense(m), 0.4));
+        // the same pivot below the rounding noise given by the caller: numerically singular
+        assertFalse(regular.prepare(dense(m), 0.6));
+        assertTrue(regular.prepare(dense(m), 0));
         double[] z = {2.5, 2};
         dense(m).solve(z, false);
         regular.apply(z, false);

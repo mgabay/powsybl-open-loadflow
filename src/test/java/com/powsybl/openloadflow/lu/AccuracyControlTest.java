@@ -66,6 +66,8 @@ class AccuracyControlTest {
                     assertTrue(e.getMessage().contains("condition number") || e.getMessage().contains("correction"), e.getMessage());
                     assertThrows(IllegalStateException.class, () -> f.solve(new double[2 * buses]));
                     assertEquals(1, f.counters().getFailedFactorizations());
+                    // a singular verdict with perturbed pivots is confirmed by the fallback, never overruled
+                    assertEquals(0, f.counters().getRescuedSingularVerdicts());
                     cases++;
                 }
             }

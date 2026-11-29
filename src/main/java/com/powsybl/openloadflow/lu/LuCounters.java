@@ -32,6 +32,8 @@ public final class LuCounters {
     long fallbacks;
     long rescuedSingularVerdicts;
     long directFallbacks;
+    long overflowFallbacks;
+    long unreliableEstimateFallbacks;
     long rescaleRetries;
     long solveNanos;
     long conditionEstimates;
@@ -143,6 +145,23 @@ public final class LuCounters {
      */
     public long getDirectFallbacks() {
         return directFallbacks;
+    }
+
+    /**
+     * Returns the number of static factorizations of finite values whose elimination overflowed, replaced by the
+     * threshold-pivoting fallback, which decided the verdict (decision D57). Included in {@link #getFallbacks()}.
+     */
+    public long getOverflowFallbacks() {
+        return overflowFallbacks;
+    }
+
+    /**
+     * Returns the number of regular verdicts of static factorizations not trusted because the growth of the factors
+     * made their condition estimate unreliable, replaced by the threshold-pivoting fallback, which decided the verdict
+     * (decision D57). Included in {@link #getFallbacks()}.
+     */
+    public long getUnreliableEstimateFallbacks() {
+        return unreliableEstimateFallbacks;
     }
 
     /**

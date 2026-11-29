@@ -47,12 +47,15 @@ import java.util.Objects;
  *                         on non-stressed data in the study, 0.37-0.49 on the non-stressed RTE AC matrices here). When
  *                         the scale factors are reused, the column maxima of the matrix are those of the last scaling,
  *                         an approximation.
- * @param singularPivotThreshold below this smallest scaled pivot, or when a pivot was perturbed, the matrix is checked
- *                               for singularity with a condition estimate. Default 1e-8: real data is above 1.1e-5,
- *                               exactly singular variants below 5e-13.
+ * @param singularPivotThreshold below this smallest scaled pivot refinement is armed, and with it the singularity check
+ *                               with a condition estimate (which also runs when a pivot was perturbed or the growth
+ *                               indicators arm refinement). Default 1e-8: real data is above 1.1e-5, exactly singular
+ *                               variants below 5e-13.
  * @param singularConditionThreshold a checked matrix is reported singular when the estimated 1-norm condition number of
  *                                   the scaled matrix exceeds this value. Default 1e12: between a badly pivoted regular
- *                                   matrix (4e5) and singular variants (above 1e13).
+ *                                   matrix (4e5) and singular variants (above 1e13). It should not exceed about 1e12,
+ *                                   the reciprocal of the backward error that refinement must reach: the verdict of
+ *                                   exactly singular matrices relies on refinement failing above it.
  * @param accuracyPolicy when solves are refined (see {@link AccuracyPolicy})
  * @param refinementMaxSteps largest number of refinement steps per solve. Default 3 (one step was always enough on
  *                           real data).

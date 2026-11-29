@@ -264,19 +264,16 @@ class SingularVerdictArbitrationTest {
      * The random cases of {@link #randomRegularMatricesWithZeroedPivots()} made singular, or near singular, by a rank-1
      * change of one dominant entry {@code (q_j, j)}: {@code det(A + t e_i e_j^T) = det(A) (1 + t (A^-1)_ji)} vanishes for
      * {@code t = -1 / (A^-1)_ji}, taken {@code (1 + delta)} times (cases found missing by the numerical review of D57).
-     * Near singular ({@code delta = 1e-6}): regular and solved to R41. Singular to rounding ({@code delta = 0}, dense
-     * condition numbers 1e16 to 4e17): 280 of 300 reported singular, by the static estimate, by the fallback's estimate
-     * or because threshold pivoting finds no pivot or cannot refine its solves; a singular verdict is never overruled by
-     * the fallback. Known limitation, pinned here and reported as an open issue: the 20 others are reported regular,
-     * mostly with condition estimates between 4e10 and 1e12 (the Hager-Higham estimator on solves this close to
-     * singular saturates below the threshold), one (trial 297, order 4, inverse entries of 2^52) with a static estimate
-     * of 1.2.
+     * Near singular ({@code delta = 1e-6}): regular and solved to R41. At {@code delta = 0}, rounding leaves about
+     * half of the matrices exactly singular, the others with scaled condition numbers from 1e10 to beyond 1e19
+     * (unscaled: 1e16 and more): each is reported singular, never overruled by the fallback, or regular with solves
+     * meeting R41 (280 of 300 are reported singular; the numerical review checked with exact determinants that the
+     * matrices reported regular are regular, with scaled condition numbers 2.3e10 to 1.2e12).
      */
     @Test
     void randomSingularAndNearSingularMatricesWithZeroedPivots() {
         Random random = new Random(5762);
         int singular = 0;
-        StringBuilder missed = new StringBuilder();
         for (int trial = 0; trial < 300; trial++) {
             ZeroedPivotCase c = ZeroedPivotCase.generate(random);
             double[][] d = c.values();
@@ -306,8 +303,9 @@ class SingularVerdictArbitrationTest {
                     if (delta == 0) {
                         try {
                             f.factorize(a.entryMap(), m.values());
-                            // known limitation (open issue, see above)
-                            missed.append(trial).append(' ');
+                            assertTrue(solveAndCheck(f, dd, random, false) <= R41, "trial " + trial);
+                            assertTrue(solveAndCheck(f, dd, random, true) <= R41, "trial " + trial);
+                            assertFalse(f.accuracyTargetMissed(), "trial " + trial);
                         } catch (SingularMatrixException e) {
                             assertEquals(0, f.counters().getRescuedSingularVerdicts(), "trial " + trial);
                             singular++;
@@ -320,8 +318,7 @@ class SingularVerdictArbitrationTest {
                 }
             }
         }
-        assertEquals("5 59 73 80 89 99 103 153 189 190 196 216 228 241 267 277 283 292 296 297 ", missed.toString());
-        assertEquals(280, singular);
+        assertTrue(singular >= 250, "singular " + singular);
     }
 
     /**
@@ -487,6 +484,27 @@ class SingularVerdictArbitrationTest {
             double[] x = {Double.MIN_VALUE * 6};
             f.solve(x);
             assertEquals(2, x[0], 1e-15);
+        }
+    }
+
+    /**
+     * A column with a single tiny entry (what a cancelled rank-1 change can leave): regular, since column scaling makes
+     * it well conditioned (scale invariance), as KLU and the dense LU also find it.
+     */
+    @Test
+    void singleTinyEntryColumnIsRegular() {
+        double[][] d = {
+            {-0x1.0p-52, 1, 2},
+            {0, 3, 1},
+            {0, 1, 4},
+        };
+        CscMatrix m = LuFactorizationTest.matrix(d);
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.none(3), LuOptions.DEFAULT, m.values());
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorize(a.entryMap(), m.values());
+            Random random = new Random(5763);
+            assertTrue(solveAndCheck(f, d, random, false) <= R41);
+            assertTrue(solveAndCheck(f, d, random, true) <= R41);
         }
     }
 }

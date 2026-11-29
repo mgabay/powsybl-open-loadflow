@@ -264,7 +264,8 @@ class LuAnalysisTest {
 
     @Test
     void statisticsOfATridiagonalBlockMatrix() {
-        // path of 4 buses (2x2 blocks): no fill, tree height 4, 3 L blocks, updates 1 + 1 + 1
+        // path of 4 buses (2x2 blocks): no fill, 3 L blocks, updates 1 + 1 + 1; the level tie-break eliminates both
+        // ends first, so the tree has height 3 (a natural order would give a chain of height 4)
         List<Integer> entries = new ArrayList<>();
         for (int bus = 0; bus < 4; bus++) {
             for (int bus2 = Math.max(0, bus - 1); bus2 <= Math.min(3, bus + 1); bus2++) {
@@ -283,7 +284,7 @@ class LuAnalysisTest {
         assertEquals(4, a.blockCount());
         assertEquals(3, a.factorBlockCount());
         assertEquals(3, a.blockUpdateCount());
-        assertEquals(4, a.eliminationTreeHeight());
+        assertEquals(3, a.eliminationTreeHeight());
         assertEquals(0, a.denseBlockCount());
         assertFalse(a.orderingGaveUp());
         assertEquals(8, a.size());

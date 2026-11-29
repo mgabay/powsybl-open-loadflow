@@ -15,8 +15,9 @@ import java.util.Arrays;
  * followed by a postorder of the elimination tree (decision D13 of the design).
  * <ul>
  *     <li>The degree of a node is the sum of the weights of its neighbors in the elimination graph (the number of
- *     kernel blocks it couples with). Ties are broken by the smallest node number, so that the order only depends on
- *     the graph.</li>
+ *     kernel blocks it couples with). Ties are broken by the smallest level in the elimination tree, then by the
+ *     smallest node number, so that the order only depends on the graph (see
+ *     {@link #minimumDegree(BlockGraph, boolean[], long, QueueLimits, FilledPattern)}).</li>
  *     <li>Eliminating a node connects all its neighbors pairwise (the fill of the factorization). On power grids the
  *     elimination graph stays small (RTE 6515: 87k fill operations for 16k adjacency entries), so the exact degree is
  *     affordable and gives the same fill as approximate minimum degree on these matrices.</li>
@@ -55,7 +56,7 @@ final class MinimumDegreeOrdering implements BlockOrdering {
         // without dense nodes, the neighbors of each node when it is eliminated are the complete pattern of its factor
         // column: record them, which gives the elimination tree and spares the symbolic factorization
         FilledPattern filled = denseCount == 0 ? new FilledPattern(n, graph.adjacencySize()) : null;
-        int[] order = minimumDegree(graph, dense, workCap, BUCKET_DEGREE_LIMIT, filled);
+        int[] order = minimumDegree(graph, dense, workCap, DEFAULT_LIMITS, filled);
         boolean workCapReached = order == null;
         if (workCapReached) {
             order = naturalOrder(dense);
@@ -160,33 +161,48 @@ final class MinimumDegreeOrdering implements BlockOrdering {
         return order;
     }
 
+    /** Default limits of the bitset buckets of {@link EliminationQueue} (degree, level, number of bitsets). */
+    static final QueueLimits DEFAULT_LIMITS = new QueueLimits(128, 128, 1024);
+
     /**
-     * Degrees below this value are kept in bitset buckets, larger ones in a heap (see {@link DegreeQueue}). Exact
-     * minimum degree on power grids stays far below (RTE 6515: largest column count 31).
+     * Limits of the bitset buckets of {@link EliminationQueue}: keys with a degree or a level beyond them, or beyond the
+     * number of bitsets, go to the heap. The order does not depend on them (tests use small limits).
      */
-    static final int BUCKET_DEGREE_LIMIT = 256;
+    record QueueLimits(int degree, int level, int bitsets) {
+    }
 
     /**
      * Returns the minimum degree order (dense nodes last, in increasing number), before postordering, or null if the
      * work exceeds {@code workCap}.
      */
     static int[] minimumDegree(BlockGraph graph, boolean[] dense, long workCap) {
-        return minimumDegree(graph, dense, workCap, BUCKET_DEGREE_LIMIT, null);
+        return minimumDegree(graph, dense, workCap, DEFAULT_LIMITS, null);
     }
 
     /**
-     * {@link #minimumDegree(BlockGraph, boolean[], long)} with a given bucket degree limit (tests exercise the heap of
-     * large degrees with a small limit; the order does not depend on it), recording the neighbors of each eliminated
-     * node in {@code filled} if not null.
+     * {@link #minimumDegree(BlockGraph, boolean[], long)} with given queue limits, recording the neighbors of each
+     * eliminated node in {@code filled} if not null.
+     * <p>
+     * Ties of minimum degree are broken by the smallest level, the height of the subtree the node would close in the
+     * elimination tree (1 + the largest level of the eliminated nodes it was coupled with), then by the smallest node
+     * number (P4 of the design, the "minimum level" rule of A. Gomez and L. G. Franquelo, IEEE Trans. Power Systems
+     * 3(1), 1988). On the RTE 6515 and 1888 Jacobians it lowers the elimination tree (84 to 70, 45 to 37 blocks) at
+     * the same fill (+0.2% and +0.8% factor blocks), and the backward error of the unrefined solves by 5 to 50 times
+     * on all the dumped classes (worst 3.8e-13 to 5.3e-14), with smaller growth (largest scaled |L| 630 to 256).
      */
-    static int[] minimumDegree(BlockGraph graph, boolean[] dense, long workCap, int bucketDegreeLimit, FilledPattern filled) {
+    static int[] minimumDegree(BlockGraph graph, boolean[] dense, long workCap, QueueLimits limits, FilledPattern filled) {
         int n = graph.nodeCount;
         int[] weight = graph.weight;
         // explicit elimination graph without dense nodes: one growable unsorted adjacency list per node
         int[][] adj = new int[n][];
         int[] size = new int[n];
-        long[] degree = new long[n];
-        DegreeQueue queue = new DegreeQueue(n, bucketDegreeLimit, degree);
+        int[] degree = new int[n];
+        int[] level = new int[n]; // largest level of the eliminated nodes coupled with each node
+        long totalWeight = 0;
+        for (int w : weight) {
+            totalWeight += w;
+        }
+        EliminationQueue queue = new EliminationQueue(n, limits, degree, level, totalWeight);
         for (int v = 0; v < n; v++) {
             if (dense[v]) {
                 continue;
@@ -214,6 +230,7 @@ final class MinimumDegreeOrdering implements BlockOrdering {
                 filled.add(k, av, sv);
             }
             order[k++] = v;
+            int levelOfV = level[v] + 1;
             for (int p = 0; p < sv; p++) {
                 int u = av[p];
                 work += size[u] + sv;
@@ -246,6 +263,7 @@ final class MinimumDegreeOrdering implements BlockOrdering {
                     }
                 }
                 size[u] = su;
+                level[u] = Math.max(level[u], levelOfV);
                 queue.add(u);
             }
             adj[v] = null;
@@ -258,171 +276,236 @@ final class MinimumDegreeOrdering implements BlockOrdering {
         return order;
     }
 
-    /** Heap key: degree in the high 32 bits, node in the low 32 bits (smallest degree, then smallest node first). */
-    private static long key(long degree, int node) {
-        return degree << 32 | node;
-    }
-
     /**
-     * Set of the nodes still to eliminate, giving the node of smallest degree, smallest number first.
+     * Set of the nodes still to eliminate, giving the node of smallest key {@code (degree, level)}, smallest number
+     * first. The keys are read from the caller's arrays when a node is added, removed or polled: a node is removed
+     * before its key changes and added again after.
      * <p>
-     * Nodes of degree below a limit are kept in one bitset per degree, two-level (one bit per node, and one summary
-     * bit per non-zero word), allocated at first use: insertion and removal are a few bit operations, and the smallest
-     * node of a degree is found with two trailing-zero counts. A binary heap with keys {@code (degree, node)}, measured
-     * twice as slow on RTE 6515 because of unpredictable branches, would cost as much as the elimination itself. Nodes
-     * of larger degree go to such a heap, with lazy deletion (entries whose degree is no longer the node's are skipped),
-     * which bounds the memory of the bitsets to {@code limit * n / 8} bytes whatever the graph.
+     * Small keys are kept in one bitset per key, two-level (one bit per node, and one summary bit per non-zero word),
+     * allocated at first use, plus an occupancy bitset over the keys: insertion and removal are a few bit operations,
+     * and the smallest node of the smallest key is found with trailing-zero counts. A binary heap, measured twice as
+     * slow on RTE 6515 because of unpredictable branches, would cost as much as the elimination itself. The other keys
+     * (degree or level beyond the limits, or no bitset left) go to such a heap of {@code (key, node)} entries with lazy
+     * deletion (an entry whose key is no longer its node's is skipped), which bounds the memory of the bitsets to
+     * {@code limits.bitsets() * n / 8} bytes whatever the graph. The smallest node is the smaller of both.
      */
-    private static final class DegreeQueue {
+    private static final class EliminationQueue {
 
-        private final int limit;
+        private final int degreeLimit;
 
-        /** Current degree of each node, owned by the caller; read when a node is added, removed or polled. */
-        private final long[] degree;
+        private final int levelLimit;
+
+        private int bitsetsLeft;
+
+        private final int[] degree;
+
+        private final int[] level;
 
         private final int words;
 
+        /** Bitsets and their summaries by bucket index {@code degree * levelLimit + level}, allocated at first use. */
         private final long[][] bits;
 
         private final long[][] summary;
 
         private final int[] count;
 
-        /** No bucket below this degree holds a node. */
-        private int minDegree;
+        /** Non-empty buckets. */
+        private final long[] occupied;
 
-        private final boolean[] inHeap;
+        /** No bucket below this index holds a node. */
+        private int minBucket;
 
-        private final LongHeap heap;
+        /** Key of the heap entry of each node that is in the heap, -1 for nodes in a bucket or not in the set. */
+        private final long[] heapKey;
 
-        DegreeQueue(int n, int limit, long[] degree) {
-            this.limit = limit;
+        private final NodeHeap heap = new NodeHeap();
+
+        EliminationQueue(int n, QueueLimits limits, int[] degree, int[] level, long totalWeight) {
+            // no key exceeds the total weight (degree) or n (level): small graphs get small bucket arrays
+            this.degreeLimit = (int) Math.min(limits.degree(), totalWeight + 1);
+            this.levelLimit = Math.min(limits.level(), n + 1);
+            this.bitsetsLeft = limits.bitsets();
             this.degree = degree;
+            this.level = level;
             words = (n + 63) >>> 6;
-            bits = new long[limit][];
-            summary = new long[limit][];
-            count = new int[limit];
-            minDegree = limit;
-            inHeap = new boolean[n];
-            heap = new LongHeap(16);
+            int buckets = degreeLimit * levelLimit;
+            bits = new long[buckets][];
+            summary = new long[buckets][];
+            count = new int[buckets];
+            occupied = new long[(buckets + 63) >>> 6];
+            minBucket = buckets;
+            heapKey = new long[n];
+            Arrays.fill(heapKey, -1);
         }
 
-        /** Adds a node with its current degree. */
-        void add(int v) {
-            long d = degree[v];
-            if (d >= limit) {
-                heap.push(key(d, v));
-                inHeap[v] = true;
-                return;
+        private static long key(int degree, int level) {
+            return (long) degree << 32 | level;
+        }
+
+        /** Bucket index of a node's key, or -1 if the key is kept in the heap. */
+        private int bucketOf(int v) {
+            int d = degree[v];
+            int l = level[v];
+            if (d >= degreeLimit || l >= levelLimit) {
+                return -1;
             }
-            int b = (int) d;
+            int b = d * levelLimit + l;
             if (bits[b] == null) {
+                if (bitsetsLeft == 0) {
+                    return -1;
+                }
+                bitsetsLeft--;
                 bits[b] = new long[words];
                 summary[b] = new long[(words + 63) >>> 6];
+            }
+            return b;
+        }
+
+        /** Adds a node with its current key. */
+        void add(int v) {
+            int b = bucketOf(v);
+            if (b < 0) {
+                long k = key(degree[v], level[v]);
+                heapKey[v] = k;
+                heap.push(k, v);
+                return;
             }
             int w = v >>> 6;
             if (bits[b][w] == 0) {
                 summary[b][w >>> 6] |= 1L << w;
             }
             bits[b][w] |= 1L << v;
-            count[b]++;
-            minDegree = Math.min(minDegree, b);
+            if (count[b]++ == 0) {
+                occupied[b >>> 6] |= 1L << b;
+            }
+            minBucket = Math.min(minBucket, b);
         }
 
-        /** Removes a node, before its degree changes. */
+        /** Removes a node, before its key changes. */
         void remove(int v) {
-            if (inHeap[v]) {
-                inHeap[v] = false; // its heap entries are now stale
+            if (heapKey[v] >= 0) {
+                heapKey[v] = -1; // its heap entries are now stale
                 return;
             }
-            int b = (int) degree[v];
+            int b = degree[v] * levelLimit + level[v];
             int w = v >>> 6;
             bits[b][w] &= ~(1L << v);
             if (bits[b][w] == 0) {
                 summary[b][w >>> 6] &= ~(1L << w);
             }
-            count[b]--;
+            if (--count[b] == 0) {
+                occupied[b >>> 6] &= ~(1L << b);
+            }
         }
 
-        /** Removes and returns the node of smallest degree (smallest number first), -1 if empty. */
+        /** Removes and returns the node of smallest key (smallest number first), -1 if empty. */
         int pollMin() {
-            while (minDegree < limit && count[minDegree] == 0) {
-                minDegree++;
-            }
-            if (minDegree < limit) {
-                long[] s = summary[minDegree];
-                int sw = 0;
-                while (s[sw] == 0) {
-                    sw++;
+            // smallest non-empty bucket and its smallest node
+            int bucket = -1;
+            int node = -1;
+            for (int ow = minBucket >>> 6; ow < occupied.length; ow++) {
+                long word = ow == minBucket >>> 6 ? occupied[ow] & (-1L << minBucket) : occupied[ow];
+                if (word != 0) {
+                    bucket = (ow << 6) + Long.numberOfTrailingZeros(word);
+                    long[] s = summary[bucket];
+                    int sw = 0;
+                    while (s[sw] == 0) {
+                        sw++;
+                    }
+                    int w = (sw << 6) + Long.numberOfTrailingZeros(s[sw]);
+                    node = (w << 6) + Long.numberOfTrailingZeros(bits[bucket][w]);
+                    break;
                 }
-                int w = (sw << 6) + Long.numberOfTrailingZeros(s[sw]);
-                int v = (w << 6) + Long.numberOfTrailingZeros(bits[minDegree][w]);
-                remove(v);
-                return v;
             }
-            while (!heap.isEmpty()) {
-                long top = heap.pop();
-                int v = (int) top;
-                if (inHeap[v] && top >>> 32 == degree[v]) {
-                    inHeap[v] = false;
+            minBucket = bucket < 0 ? count.length : bucket;
+            // smallest valid heap entry
+            while (!heap.isEmpty() && heap.topKey() != heapKey[heap.topNode()]) {
+                heap.pop();
+            }
+            if (!heap.isEmpty()) {
+                long k = heap.topKey();
+                int v = heap.topNode();
+                boolean heapFirst = bucket < 0 || k < key(bucket / levelLimit, bucket % levelLimit)
+                        || k == key(bucket / levelLimit, bucket % levelLimit) && v < node;
+                if (heapFirst) {
+                    heap.pop();
+                    heapKey[v] = -1;
                     return v;
                 }
             }
-            return -1;
+            if (node >= 0) {
+                remove(node);
+            }
+            return node;
         }
     }
 
-    /** Binary min-heap of primitive longs. */
-    private static final class LongHeap {
+    /** Binary min-heap of {@code (key, node)} entries, ordered by key then node. */
+    private static final class NodeHeap {
 
-        private long[] values;
+        private long[] keys = new long[16];
+
+        private int[] nodes = new int[16];
 
         private int size;
-
-        LongHeap(int capacity) {
-            values = new long[Math.max(capacity, 4)];
-        }
 
         boolean isEmpty() {
             return size == 0;
         }
 
-        void push(long value) {
-            if (size == values.length) {
-                values = Arrays.copyOf(values, 2 * size);
+        long topKey() {
+            return keys[0];
+        }
+
+        int topNode() {
+            return nodes[0];
+        }
+
+        private boolean less(long k1, int n1, long k2, int n2) {
+            return k1 < k2 || k1 == k2 && n1 < n2;
+        }
+
+        void push(long key, int node) {
+            if (size == keys.length) {
+                keys = Arrays.copyOf(keys, 2 * size);
+                nodes = Arrays.copyOf(nodes, 2 * size);
             }
             int i = size++;
             while (i > 0) {
                 int parent = (i - 1) >>> 1;
-                if (values[parent] <= value) {
+                if (!less(key, node, keys[parent], nodes[parent])) {
                     break;
                 }
-                values[i] = values[parent];
+                keys[i] = keys[parent];
+                nodes[i] = nodes[parent];
                 i = parent;
             }
-            values[i] = value;
+            keys[i] = key;
+            nodes[i] = node;
         }
 
-        long pop() {
-            long result = values[0];
-            long last = values[--size];
+        void pop() {
+            long key = keys[--size];
+            int node = nodes[size];
             int i = 0;
             while (true) {
                 int child = 2 * i + 1;
                 if (child >= size) {
                     break;
                 }
-                if (child + 1 < size && values[child + 1] < values[child]) {
+                if (child + 1 < size && less(keys[child + 1], nodes[child + 1], keys[child], nodes[child])) {
                     child++;
                 }
-                if (last <= values[child]) {
+                if (!less(keys[child], nodes[child], key, node)) {
                     break;
                 }
-                values[i] = values[child];
+                keys[i] = keys[child];
+                nodes[i] = nodes[child];
                 i = child;
             }
-            values[i] = last;
-            return result;
+            keys[i] = key;
+            nodes[i] = node;
         }
     }
 }

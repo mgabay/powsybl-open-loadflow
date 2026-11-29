@@ -97,7 +97,10 @@
  * <h2>Thread model</h2>
  * Patterns, block structures, options and analysis results are immutable and can be shared between threads.
  * Numeric factorizations are mutable and must be confined to one thread at a time. There is no mutable static state,
- * and results are bit-identical for identical inputs, whatever the thread.
+ * and results are bit-identical for identical inputs, whatever the thread. Within a factorization, scale factors are
+ * reused along a sequence of factorizations (a Newton sequence) and restart at a restore of the reference: results are
+ * bit-identical for identical sequences since the last restore (or since the creation of the factorization), so that
+ * they do not depend on the order of the contingencies nor on how they are split between threads.
  *
  * <h2>References</h2>
  * <ul>

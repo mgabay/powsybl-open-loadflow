@@ -495,10 +495,10 @@ class AccuracyControlTest {
             }
             for (boolean transposed : new boolean[] {false, true}) {
                 double expected = Accuracy.backwardError(m.toDense(), x, b, transposed);
-                // duplicates enter |A| one by one in the solver: at most a slightly smaller ratio; rounding of the
-                // double residual: about 1e-16 absolute
+                // duplicates are summed by the solver as in the dense oracle: only the rounding of the double residual
+                // and of the summation order, about 1e-16 absolute
                 double actual = f.backwardError(m.values(), x, b, transposed);
-                assertEquals(expected, actual, 1e-3 * expected + 1e-15);
+                assertEquals(expected, actual, 1e-6 * expected + 1e-15);
             }
             assertThrows(IllegalArgumentException.class, () -> f.backwardError(new double[0], x, b, false));
             assertThrows(IllegalArgumentException.class, () -> f.conditionEstimate(new double[0]));

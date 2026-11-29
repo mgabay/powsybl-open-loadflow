@@ -149,6 +149,9 @@ public final class LuFactorization implements AutoCloseable {
     /** Whether solves apply the Sherman-Morrison-Woodbury correction of the perturbed pivots. */
     private boolean correctionActive;
 
+    /** Caller values with their duplicates summed (patterns with duplicates only), allocated at first use. */
+    private double[] summedValues;
+
     // refinement state and workspaces, allocated at first use
     private double[] snapshot;
     private boolean snapshotValid;
@@ -308,12 +311,14 @@ public final class LuFactorization implements AutoCloseable {
      * @throws IllegalStateException if the factorization is closed
      */
     public void factorize(EntryMap map, double[] values) {
-        factorizeFull(map, values, false);
+        checkOpen();
+        checkValues(map, values);
+        factorizeFull(map, summedValues(map, values), false);
     }
 
+    /** Full factorization of values of the summed pattern of the map ({@link #summedValues}). */
     private void factorizeFull(EntryMap map, double[] values, boolean referenceScaling) {
-        checkOpen();
-        int nnz = checkValues(map, values);
+        int nnz = map.summedPattern.nonZeroCount();
         long start = System.nanoTime();
         useFactorsForFullFactorization();
         if (referenceScaling) {
@@ -330,7 +335,7 @@ public final class LuFactorization implements AutoCloseable {
             // thresholds: before perturbing or checking singularity, factorize again with fresh scale factors (the
             // work vector is clean after a successful kernel run). A matrix that stays near-singular on a fixed pattern
             // pays this retry at each factorization reusing scale factors, a rare and acceptable cost
-            computeScaling(map.pattern, values);
+            computeScaling(map.summedPattern, values);
             scaledMap = map;
             counters.rescaleRetries++;
             status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), allBlocks, allBlocks.length);
@@ -362,12 +367,13 @@ public final class LuFactorization implements AutoCloseable {
     public void refactorize(EntryMap map, double[] values) {
         checkOpen();
         checkValues(map, values);
+        double[] summed = summedValues(map, values);
         if (map != referenceMap) {
-            factorize(map, values);
-        } else if (!reference.isRestorable() || changedBlockCountExceeds(map.pattern, values, partialScanCap())) {
-            factorizeFull(map, values, true);
+            factorizeFull(map, summed, false);
+        } else if (!reference.isRestorable() || changedBlockCountExceeds(map.summedPattern, summed, partialScanCap())) {
+            factorizeFull(map, summed, true);
         } else {
-            factorizePartial(map, values, null, 0);
+            factorizePartialSummed(map, summed, null, 0);
         }
     }
 
@@ -418,8 +424,8 @@ public final class LuFactorization implements AutoCloseable {
         scaledMap = map;
     }
 
-    /** Validates a map and its values, returns the number of entries. */
-    private int checkValues(EntryMap map, double[] values) {
+    /** Validates a map and its values. */
+    private void checkValues(EntryMap map, double[] values) {
         Objects.requireNonNull(map);
         Objects.requireNonNull(values);
         if (map.owner != analysis.symbolic) {
@@ -429,7 +435,24 @@ public final class LuFactorization implements AutoCloseable {
         if (values.length < nnz) {
             throw new IllegalArgumentException("Value array too short: " + values.length + " < " + nnz);
         }
-        return nnz;
+    }
+
+    /**
+     * Returns the values of the caller pattern of a map as values of its summed pattern ({@link EntryMap#summedPattern}):
+     * the caller array itself without duplicates, otherwise a workspace (overwritten by the next call) where the
+     * duplicates are summed, in caller entry order. Everything after this call reads the summed values only.
+     */
+    private double[] summedValues(EntryMap map, double[] values) {
+        int[] summedEntry = map.summedEntry;
+        if (summedEntry == null) {
+            return values;
+        }
+        int nnz = map.summedPattern.nonZeroCount();
+        if (summedValues == null || summedValues.length < nnz) {
+            summedValues = new double[nnz]; // first use, or a mapped pattern with more entries
+        }
+        EntryMap.sumValues(summedEntry, values, summedValues);
+        return summedValues;
     }
 
     /**
@@ -445,7 +468,7 @@ public final class LuFactorization implements AutoCloseable {
         boolean rescale = !keepScaling && (!scaled || options.rescaleEveryFactorization() || map != scaledMap);
         if (rescale) {
             // scale factors depend on the pattern: recomputed after an entry map change (decision D18)
-            computeScaling(map.pattern, values);
+            computeScaling(map.summedPattern, values);
             scaled = true;
             scaledMap = map;
         }
@@ -707,18 +730,20 @@ public final class LuFactorization implements AutoCloseable {
      */
     public void factorizeReference(EntryMap map, double[] values) {
         checkOpen();
-        int nnz = checkValues(map, values);
+        checkValues(map, values);
+        double[] summed = summedValues(map, values);
+        int nnz = map.summedPattern.nonZeroCount();
         referenceMap = null;
         resetRescues();
         // fresh scale factors: the reference, hence the analysis built on it, does not depend on what this object
         // factorized before (decision 16); factorized in the primary factors, from which the reference is copied
         scaled = false;
         factors = primaryFactors;
-        factorize(map, values);
+        factorizeFull(map, summed, false);
         if (referenceValues == null || referenceValues.length < nnz) {
             referenceValues = new double[nnz];
         }
-        System.arraycopy(values, 0, referenceValues, 0, nnz);
+        System.arraycopy(summed, 0, referenceValues, 0, nnz);
         reference.copyFrom(this);
         referenceMap = map;
         workingState = CLEAN;
@@ -759,8 +784,7 @@ public final class LuFactorization implements AutoCloseable {
      */
     public void factorizePartial(EntryMap map, double[] values, int[] changedColumns, int changedCount) {
         checkOpen();
-        int nnz = checkValues(map, values);
-        resetRescues();
+        checkValues(map, values);
         if (changedColumns != null) {
             if (changedCount < 0 || changedCount > changedColumns.length) {
                 throw new IllegalArgumentException("Invalid number of changed columns: " + changedCount);
@@ -771,6 +795,13 @@ public final class LuFactorization implements AutoCloseable {
                 }
             }
         }
+        factorizePartialSummed(map, summedValues(map, values), changedColumns, changedCount);
+    }
+
+    /** {@link #factorizePartial} of values of the summed pattern of the map ({@link #summedValues}), arguments checked. */
+    private void factorizePartialSummed(EntryMap map, double[] values, int[] changedColumns, int changedCount) {
+        int nnz = map.summedPattern.nonZeroCount();
+        resetRescues();
         if (map != referenceMap || !reference.isRestorable()) {
             fullInsteadOfPartial(map, values);
             return;
@@ -779,13 +810,13 @@ public final class LuFactorization implements AutoCloseable {
         ensurePartialWorkspaces();
         if (changedColumns != null && options.accuracyPolicy() == LuOptions.AccuracyPolicy.STRICT) {
             // before anything changes: a rejected call keeps the current factorization
-            verifyChangeSet(map.pattern, values, changedColumns, changedCount);
+            verifyChangeSet(map.summedPattern, values, changedColumns, changedCount);
         }
         // from here the working factors change: no valid factorization until this one completes
         factorized = false;
         snapshotValid = false;
         restoreWorkingState();
-        int changed = changedBlocks(map.pattern, values);
+        int changed = changedBlocks(map.summedPattern, values);
         int pathCount = treePaths(changedList, 0, changed, null, pathBlocks);
         double work = 0;
         for (int t = 0; t < pathCount; t++) {
@@ -797,7 +828,7 @@ public final class LuFactorization implements AutoCloseable {
             return;
         }
         beginFactorization(map, values, true);
-        rescaleChangedBlocks(map.pattern, values, changed);
+        rescaleChangedBlocks(map.summedPattern, values, changed);
         scaled = true;
         scaledMap = map;
         // the working arrays differ from the reference on the path blocks only
@@ -845,7 +876,7 @@ public final class LuFactorization implements AutoCloseable {
         // fresh scale factors, as for the reference: the result depends on the values only, not on what this object
         // factorized before (decision 16: the factorization of a contingency does not depend on the previous ones)
         scaled = false;
-        factorize(map, values);
+        factorizeFull(map, values, false);
         lastKind = FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED;
     }
 
@@ -1052,7 +1083,7 @@ public final class LuFactorization implements AutoCloseable {
         if (!reference.isRestorable()) {
             // fresh scale factors, as when the reference was factorized: the same factorization again
             scaled = false;
-            factorize(referenceMap, referenceValues);
+            factorizeFull(referenceMap, referenceValues, false);
             counters.restores++;
             return;
         }
@@ -1070,7 +1101,7 @@ public final class LuFactorization implements AutoCloseable {
         lastChangedFraction = 1;
         snapshotValid = false;
         if (refinementArmed || options.accuracyPolicy() == LuOptions.AccuracyPolicy.STRICT) {
-            int nnz = referenceMap.pattern.nonZeroCount();
+            int nnz = referenceMap.summedPattern.nonZeroCount();
             if (snapshot == null || snapshot.length < nnz) {
                 snapshot = new double[nnz];
             }
@@ -1629,9 +1660,14 @@ public final class LuFactorization implements AutoCloseable {
         return count;
     }
 
-    /** Pattern of the values of the last factorization (that of the analysis before the first one). */
+    /** Entry map of the last factorization (that of the analysis before the first one). */
+    private EntryMap currentEntryMap() {
+        return currentMap != null ? currentMap : analysis.entryMap;
+    }
+
+    /** Pattern of the values of the last factorization, duplicates summed (see {@link EntryMap#summedPattern}). */
     private CscPattern currentPattern() {
-        return currentMap != null ? currentMap.pattern : analysis.entryMap.pattern;
+        return currentEntryMap().summedPattern;
     }
 
     private void ensureRefinementWorkspaces() {
@@ -1818,11 +1854,12 @@ public final class LuFactorization implements AutoCloseable {
     public double backwardError(double[] values, double[] x, double[] b, boolean transposed) {
         checkOpen();
         int n = analysis.n;
-        if (values.length < currentPattern().nonZeroCount() || x.length < n || b.length < n) {
+        EntryMap map = currentEntryMap();
+        if (values.length < map.pattern.nonZeroCount() || x.length < n || b.length < n) {
             throw new IllegalArgumentException("Array too short");
         }
         ensureRefinementWorkspaces();
-        return backwardError(values, x, b, transposed, residual);
+        return backwardError(summedValues(map, values), x, b, transposed, residual);
     }
 
     /**
@@ -1852,7 +1889,8 @@ public final class LuFactorization implements AutoCloseable {
      */
     public double conditionEstimate(double[] values) {
         checkFactorized();
-        if (values.length < currentPattern().nonZeroCount()) {
+        EntryMap map = currentEntryMap();
+        if (values.length < map.pattern.nonZeroCount()) {
             throw new IllegalArgumentException("Value array too short");
         }
         // the estimate's internal solves must not replace the diagnostics of the caller's last solve (a refined solve
@@ -1860,7 +1898,7 @@ public final class LuFactorization implements AutoCloseable {
         double berr = lastBackwardError;
         int steps = lastRefinementSteps;
         boolean missed = accuracyTargetMissed;
-        double estimate = estimateCondition(values);
+        double estimate = estimateCondition(summedValues(map, values));
         lastBackwardError = berr;
         lastRefinementSteps = steps;
         accuracyTargetMissed = missed;

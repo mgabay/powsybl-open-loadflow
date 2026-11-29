@@ -72,7 +72,16 @@ final class Pairing {
         // with values: maximum product matching of the remainder (it picks the diagonal when the diagonal is the best
         // choice; a structurally complete diagonal of explicit zeros or tiny values would give tiny static pivots)
         if (values != null) {
-            int unmatched = WeightedMatching.complete(pattern, values, rowOfCol);
+            // on the summed values: cancelling duplicates must not look like a large entry (see EntryMap)
+            int[] summedEntry = EntryMap.sumDuplicates(pattern);
+            CscPattern matched = pattern;
+            double[] matchedValues = values;
+            if (summedEntry != null) {
+                matched = EntryMap.summedPattern(pattern, summedEntry);
+                matchedValues = new double[matched.nonZeroCount()];
+                EntryMap.sumValues(summedEntry, values, matchedValues);
+            }
+            int unmatched = WeightedMatching.complete(matched, matchedValues, rowOfCol);
             if (unmatched > 0) {
                 int first = 0;
                 while (rowOfCol[first] >= 0) {

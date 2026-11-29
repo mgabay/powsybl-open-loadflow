@@ -151,9 +151,18 @@ class LuAnalysisTest {
         checkEntryMap(a, pattern, context);
     }
 
-    static void checkEntryMap(LuAnalysis a, CscPattern pattern, String context) {
+    static void checkEntryMap(LuAnalysis a, CscPattern callerPattern, String context) {
         EntryMap map = a.entryMap();
-        assertSame(pattern, map.pattern());
+        assertSame(callerPattern, map.pattern());
+        // the map is over the summed pattern: each caller entry summed into an entry of the same position
+        CscPattern pattern = map.summedPattern;
+        for (int j = 0; j < callerPattern.size(); j++) {
+            for (int e = callerPattern.columnStart(j); e < callerPattern.columnStart(j + 1); e++) {
+                int t = map.summedEntry == null ? e : map.summedEntry[e];
+                assertTrue(t >= pattern.columnStart(j) && t < pattern.columnStart(j + 1), context + " entry " + e);
+                assertEquals(callerPattern.rowIndex(e), pattern.rowIndex(t), context + " entry " + e);
+            }
+        }
         int s = a.kernelBlockSize();
         int ss = s * s;
         int nnz = pattern.nonZeroCount();

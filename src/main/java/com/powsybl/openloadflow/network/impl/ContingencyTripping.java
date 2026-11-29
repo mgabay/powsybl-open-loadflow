@@ -123,7 +123,8 @@ public class ContingencyTripping {
     }
 
     public void traverse(Set<Switch> switchesToOpen, Set<Terminal> terminalsToDisconnect) {
-        Set<Terminal> traversedTerminals = new HashSet<>();
+        // insertion ordered (terminals have identity hash codes): callers rely on a deterministic order of terminalsToDisconnect
+        Set<Terminal> traversedTerminals = new LinkedHashSet<>();
         terminals.forEach(t -> traverseFromTerminal(t, switchesToOpen, traversedTerminals));
         terminalsToDisconnect.addAll(traversedTerminals);
     }

@@ -689,6 +689,140 @@ class PartialRefactorizationTest {
         }
     }
 
+    private static State refactorized(LuAnalysis a, double[] reference, double[] values, FactorizationReport.Kind expectedKind) {
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(a.entryMap(), reference);
+            f.refactorize(a.entryMap(), values);
+            assertEquals(expectedKind, f.report().kind());
+            return State.of(f);
+        }
+    }
+
+    /**
+     * {@link LuFactorization#refactorize} (Newton-Raphson iterations, contingencies that do not change the zeros):
+     * values within the change tolerance of the reference, or changing few blocks, are factorized partially (as
+     * {@link LuFactorization#factorizePartial}); values changing many blocks in full with the scale factors of the
+     * reference. In both cases bitwise the same as on a fresh object, whatever was factorized before (other
+     * contingencies, Newton iterations, fresh scale factors of a full factorization instead of a partial one).
+     */
+    @Test
+    void refactorizationsDependOnlyOnTheValues() {
+        Grid base = Grid.of(NETWORK, 21, new boolean[BUSES]);
+        LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), LuOptions.builder().partialChangeTolerance(0x1.0p-48).build());
+        double[] reference = base.matrix.values();
+        // the reference with rounding differences (kV round trip of restored voltages)
+        double[] near = reference.clone();
+        for (int e = 0; e < near.length; e += 3) {
+            near[e] = Math.nextUp(near[e]);
+        }
+        int[] branch = NETWORK.branches().get(7);
+        double[] contingency = base.valuesOf(branchChange(base.dense, branch[0], branch[1], 0.3));
+        Random random = new Random(22);
+        double[] iterate = reference.clone();
+        for (int e = 0; e < iterate.length; e++) {
+            iterate[e] *= 1 + 1e-3 * random.nextGaussian();
+        }
+        // a large change: a full factorization instead of a partial one, with fresh scale factors
+        double[] large = reference.clone();
+        for (int e = 0; e < large.length; e++) {
+            large[e] *= e % 2 == 0 ? 8 : 0.25;
+        }
+        State nearState = refactorized(a, reference, near, FactorizationReport.Kind.PARTIAL);
+        State contingencyState = refactorized(a, reference, contingency, FactorizationReport.Kind.PARTIAL);
+        State iterateState = refactorized(a, reference, iterate, FactorizationReport.Kind.FULL);
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(a.entryMap(), reference);
+            State referenceState = State.of(f);
+            nearState.assertSame(referenceState, "near the reference");
+            for (int round = 0; round < 2; round++) {
+                f.factorizePartial(a.entryMap(), large, null, 0);
+                assertEquals(FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, f.report().kind());
+                f.refactorize(a.entryMap(), iterate);
+                State.of(f).assertSame(iterateState, "iterate after a large change, round " + round);
+                f.factorize(a.entryMap(), large);
+                f.refactorize(a.entryMap(), contingency);
+                State.of(f).assertSame(contingencyState, "contingency after a full factorization, round " + round);
+                f.refactorize(a.entryMap(), iterate);
+                State.of(f).assertSame(iterateState, "iterate after the contingency, round " + round);
+                f.refactorize(a.entryMap(), near);
+                State.of(f).assertSame(referenceState, "near the reference, round " + round);
+            }
+        }
+    }
+
+    /**
+     * The bound of {@link LuFactorization#refactorize} on the number of changed blocks: up to it, the partial path (a
+     * partial factorization, or a full one instead if its work is too large); beyond, a full factorization with the
+     * scale factors of the reference. Without reference, a full factorization.
+     */
+    @Test
+    void refactorizationBound() {
+        Grid base = Grid.of(NETWORK, 23, new boolean[BUSES]);
+        LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), LuOptions.DEFAULT);
+        int cap;
+        try (LuFactorization f = a.newFactorization()) {
+            cap = f.partialScanCap();
+        }
+        for (int changed : new int[] {cap, cap + 1}) {
+            double[][] dense = copy(base.dense);
+            for (int bus = 0; bus < changed; bus++) {
+                // diagonal blocks of distinct buses: one changed block each
+                dense[2 * bus][2 * bus] *= 1.5;
+            }
+            double[] values = base.valuesOf(dense);
+            try (LuFactorization f = a.newFactorization()) {
+                f.refactorize(a.entryMap(), values);
+                assertEquals(FactorizationReport.Kind.FULL, f.report().kind(), "without reference");
+                f.factorizeReference(a.entryMap(), base.matrix.values());
+                f.refactorize(a.entryMap(), values);
+                long partialRequests = f.counters().getPartialFactorizations() + f.counters().getPartialRequestedFullPerformed();
+                assertEquals(changed <= cap ? 1 : 0, partialRequests, changed + " changed blocks");
+                assertAccurate(f, dense, changed + " changed blocks");
+            }
+        }
+    }
+
+    /**
+     * A reference with a perturbed pivot is not restorable: {@link LuFactorization#refactorize} factorizes in full with
+     * its scale factors, so that the factorization of a contingency does not depend on the one before it.
+     */
+    @Test
+    void refactorizationsWithANonRestorableReference() {
+        double[][] tiny = {{1e-20, 1, 0, 0}, {1, 1, 1, 0}, {0, 1, 3, 1}, {0, 0, 1, 2}};
+        CscMatrix m = LuFactorizationTest.matrix(tiny);
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.of(new int[] {0, 1, 2, 3}, new int[] {0, 1, 2, 3}), LuFactorizationTest.SCALAR);
+        // contingencies with other scale factors than the reference: a row or a column scaled by 16
+        double[][] firstDense = copy(tiny);
+        double[][] secondDense = copy(tiny);
+        for (int j = 0; j < 4; j++) {
+            firstDense[3][j] *= 16;
+            secondDense[j][2] *= 16;
+        }
+        double[] first = LuFactorizationTest.matrix(firstDense).values();
+        double[] second = LuFactorizationTest.matrix(secondDense).values();
+        State[] alone = new State[2];
+        double[][] contingencies = {first, second};
+        for (int k = 0; k < 2; k++) {
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorizeReference(a.entryMap(), m.values());
+                assertTrue(f.report().perturbedPivots() > 0);
+                f.refactorize(a.entryMap(), contingencies[k]);
+                alone[k] = State.of(f);
+            }
+        }
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(a.entryMap(), m.values());
+            for (int round = 0; round < 2; round++) {
+                for (int k = 0; k < 2; k++) {
+                    // a full factorization with fresh scale factors in between
+                    f.factorizePartial(a.entryMap(), contingencies[1 - k], null, 0);
+                    f.refactorize(a.entryMap(), contingencies[k]);
+                    State.of(f).assertSame(alone[k], "contingency " + k + ", round " + round);
+                }
+            }
+        }
+    }
+
     @Test
     void perturbedPivotsGiveFullFactorizations() {
         // a tiny leading pivot (regular matrix): the reference has a perturbed pivot

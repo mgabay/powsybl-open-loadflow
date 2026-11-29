@@ -402,6 +402,37 @@ class SingularVerdictArbitrationTest {
     }
 
     /**
+     * The rescued verdicts counted by the sticky rule (D57) are forgotten at the start of a contingency (restore of
+     * the reference, partial factorization) and at a new reference: the factorizations of a contingency do not depend on the contingencies
+     * factorized before it (requirement R17).
+     */
+    @Test
+    void rescuedVerdictsAreForgottenAtContingencyStarts() {
+        int n = 5;
+        double[][] pattern = twoCycles(n, 10, 1);
+        CscMatrix good = onPattern(pattern, pattern);
+        CscMatrix bad = onPattern(pattern, twoCycles(n, 0, 1));
+        LuAnalysis a = LuAnalysis.analyze(good.pattern(), BlockStructure.none(n), OPTIONS[0], good.values());
+        try (LuFactorization f = a.newFactorization()) {
+            LuCounters c = f.counters();
+            f.factorizeReference(a.entryMap(), good.values());
+            Runnable[] contingencyStarts = {f::restoreReference, () -> f.factorizePartial(a.entryMap(), good.values(), null, 0),
+                () -> f.factorizeReference(a.entryMap(), good.values())};
+            for (Runnable start : contingencyStarts) {
+                for (int k = 0; k < LuFactorization.STICKY_RESCUES; k++) {
+                    f.factorize(a.entryMap(), bad.values());
+                }
+                start.run();
+                long rescued = c.getRescuedSingularVerdicts();
+                f.factorize(a.entryMap(), bad.values());
+                assertEquals(rescued + 1, c.getRescuedSingularVerdicts());
+                assertEquals(0, c.getDirectFallbacks());
+                start.run();
+            }
+        }
+    }
+
+    /**
      * A reference factorization that ended on the fallback is factorized again by the restore (its static factors are
      * not those its solves used): with forced fallbacks, the restored factorization is a fallback again.
      */

@@ -24,6 +24,7 @@ import com.powsybl.openloadflow.graph.EvenShiloachGraphDecrementalConnectivityFa
 import com.powsybl.openloadflow.lu.LuCounters;
 import com.powsybl.openloadflow.sa.OpenSecurityAnalysisParameters;
 import com.powsybl.openloadflow.sa.OpenSecurityAnalysisProvider;
+import com.powsybl.openloadflow.sensi.OpenSensitivityAnalysisParameters;
 import com.powsybl.openloadflow.sensi.OpenSensitivityAnalysisProvider;
 import com.powsybl.openloadflow.util.lu.CountingBlockLuMatrixFactory;
 import com.powsybl.security.SecurityAnalysisParameters;
@@ -97,7 +98,7 @@ class BlockLuPartialRefactorizationTest {
     /**
      * Every N-1 of IEEE 118 (bus losses included), with or without reactive limits: one analysis and one reference
      * factorization, a partial factorization per contingency starting from the base structure (at least 95%), the
-     * results of the dense LU, and bitwise the same results in reverse order and on 3 threads.
+     * results of the dense LU, and bitwise the same results in reverse order and on 3 and 8 threads.
      */
     @ParameterizedTest(name = "reactiveLimits={0}")
     @ValueSource(booleans = {false, true})
@@ -126,7 +127,8 @@ class BlockLuPartialRefactorizationTest {
         List<Contingency> reversed = new ArrayList<>(contingencies);
         Collections.reverse(reversed);
         for (SecurityAnalysisResult other : List.of(runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), reversed, new CountingBlockLuMatrixFactory(), reactiveLimits, 1),
-                runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), contingencies, new CountingBlockLuMatrixFactory(), reactiveLimits, 3))) {
+                runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), contingencies, new CountingBlockLuMatrixFactory(), reactiveLimits, 3),
+                runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), contingencies, new CountingBlockLuMatrixFactory(), reactiveLimits, 8))) {
             Map<String, BusResult> otherBuses = busResults(other);
             actualBuses.forEach((key, bus) -> {
                 assertEquals(bus.getV(), otherBuses.get(key).getV(), 0, key);
@@ -193,6 +195,11 @@ class BlockLuPartialRefactorizationTest {
     }
 
     private static SensitivityAnalysisResult runSensitivityAnalysis(Network network, MatrixFactory matrixFactory) {
+        return runSensitivityAnalysis(network, matrixFactory, contingencies(network), false, 1);
+    }
+
+    private static SensitivityAnalysisResult runSensitivityAnalysis(Network network, MatrixFactory matrixFactory, List<Contingency> contingencies,
+                                                                    boolean reactiveLimits, int threadCount) {
         List<SensitivityFactor> factors = new ArrayList<>();
         for (Generator generator : network.getGeneratorStream().limit(10).toList()) {
             for (Branch<?> branch : network.getBranches()) {
@@ -200,11 +207,45 @@ class BlockLuPartialRefactorizationTest {
                         generator.getId(), false, ContingencyContext.all()));
             }
         }
+        SensitivityAnalysisParameters parameters = new SensitivityAnalysisParameters().setLoadFlowParameters(loadFlowParameters(reactiveLimits));
+        parameters.addExtension(OpenSensitivityAnalysisParameters.class, new OpenSensitivityAnalysisParameters().setThreadCount(threadCount));
         SensitivityAnalysisRunParameters runParameters = new SensitivityAnalysisRunParameters()
-                .setParameters(new SensitivityAnalysisParameters().setLoadFlowParameters(loadFlowParameters(false)))
-                .setContingencies(contingencies(network))
+                .setParameters(parameters)
+                .setContingencies(contingencies)
                 .setComputationManager(LocalComputationManager.getDefault());
         return new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory)).run(network, factors, runParameters);
+    }
+
+    /** Sensitivity values by factor and contingency id (pre-contingency: empty id). */
+    private static Map<String, Double> sensitivityValues(SensitivityAnalysisResult result) {
+        Map<String, Double> values = new HashMap<>();
+        result.getValues().forEach(v -> values.put(v.getFactorIndex() + "/"
+                + (v.getContingencyIndex() < 0 ? "" : result.getContingencyIds().get(v.getContingencyIndex())), v.getValue()));
+        return values;
+    }
+
+    /**
+     * AC sensitivity analysis with branch and generator contingencies of IEEE 118, with and without reactive limits:
+     * bitwise the same values with the contingencies in reverse order and with 4 and 8 threads (requirement R17).
+     */
+    @ParameterizedTest(name = "reactiveLimits={0}")
+    @ValueSource(booleans = {false, true})
+    void testSensitivityAnalysisOrderAndThreads(boolean reactiveLimits) {
+        Network network = IeeeCdfNetworkFactory.create118();
+        List<Contingency> contingencies = new ArrayList<>(network.getBranchStream().limit(60).map(b -> Contingency.branch(b.getId())).toList());
+        network.getGeneratorStream().limit(20).forEach(g -> contingencies.add(new Contingency("G_" + g.getId(), new GeneratorContingency(g.getId()))));
+        Map<String, Double> expected = sensitivityValues(runSensitivityAnalysis(network, new CountingBlockLuMatrixFactory(), contingencies, reactiveLimits, 1));
+        List<Contingency> reversed = new ArrayList<>(contingencies);
+        Collections.reverse(reversed);
+        List<SensitivityAnalysisResult> others = List.of(
+                runSensitivityAnalysis(IeeeCdfNetworkFactory.create118(), new CountingBlockLuMatrixFactory(), reversed, reactiveLimits, 1),
+                runSensitivityAnalysis(IeeeCdfNetworkFactory.create118(), new CountingBlockLuMatrixFactory(), contingencies, reactiveLimits, 4),
+                runSensitivityAnalysis(IeeeCdfNetworkFactory.create118(), new CountingBlockLuMatrixFactory(), contingencies, reactiveLimits, 8));
+        for (SensitivityAnalysisResult other : others) {
+            Map<String, Double> values = sensitivityValues(other);
+            assertEquals(expected.keySet(), values.keySet());
+            expected.forEach((key, value) -> assertEquals(value, values.get(key), 0, key));
+        }
     }
 
     /**

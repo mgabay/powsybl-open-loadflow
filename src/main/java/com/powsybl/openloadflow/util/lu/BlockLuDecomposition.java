@@ -180,6 +180,7 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
      */
     private enum FactorizationMode {
         FULL,
+        REFACTORIZATION, // depending only on the values and the reference factorization, if any
         PARTIAL, // relative to the reference factorization, when there is one for the current matrix
         REFERENCE, // full, kept as the reference
     }
@@ -194,6 +195,7 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         try {
             switch (mode) {
                 case FULL -> factorization.factorize(currentMap, currentMatrix.getValues());
+                case REFACTORIZATION -> factorization.refactorize(currentMap, currentMatrix.getValues());
                 case PARTIAL -> factorization.factorizePartial(currentMap, currentMatrix.getValues(), null, 0);
                 case REFERENCE -> {
                     referenceMatrix = null;
@@ -219,10 +221,17 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
     /**
      * {@inheritDoc}
      * <p>
-     * Computes a new numeric factorization of the current values: a full one if {@code allowIncrementalUpdate}
-     * (Newton-Raphson iterations), the solver keeping no pivot sequence from one factorization to the next; otherwise
-     * (values and zeros changed, e.g. a contingency), a partial one relative to the reference factorization if there is
-     * one for the current matrix ({@link #factorizeReference()}), else a full one with fresh scale factors.
+     * Computes a new numeric factorization of the current values, the solver keeping no pivot sequence from one
+     * factorization to the next:
+     * <ul>
+     *     <li>if {@code allowIncrementalUpdate} (values changed: Newton-Raphson iterations, or a contingency that does
+     *     not change the zeros, e.g. the loss of a generator), a factorization depending only on the values and on the
+     *     reference factorization of the current matrix if any ({@link #factorizeReference()}): partial relative to it
+     *     if the values differ from it on few blocks, else full (see {@link com.powsybl.openloadflow.lu.LuFactorization#refactorize});
+     *     without reference, a full one reusing the scale factors of the previous factorization;</li>
+     *     <li>otherwise (values and zeros changed, e.g. a contingency), a partial one relative to the reference
+     *     factorization if there is one for the current matrix, else a full one with fresh scale factors.</li>
+     * </ul>
      *
      * @throws MatrixException if entries have been added to the matrix since the decomposition, if the matrix is
      *                         numerically singular or has a non-finite value, or if the decomposition is closed
@@ -234,7 +243,7 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
             throw new MatrixException("Elements have been added to the sparse matrix since initial decomposition");
         }
         if (allowIncrementalUpdate) {
-            factorize(FactorizationMode.FULL);
+            factorize(FactorizationMode.REFACTORIZATION);
         } else if (factorization.hasReference(currentMap)) {
             factorize(FactorizationMode.PARTIAL);
         } else {

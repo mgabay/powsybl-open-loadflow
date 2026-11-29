@@ -10,6 +10,8 @@ package com.powsybl.openloadflow;
 import com.powsybl.computation.local.LocalComputationManager;
 import com.powsybl.contingency.Contingency;
 import com.powsybl.contingency.ContingencyContext;
+import com.powsybl.contingency.GeneratorContingency;
+import com.powsybl.contingency.LoadContingency;
 import com.powsybl.contingency.violations.LimitViolationFilter;
 import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
 import com.powsybl.iidm.network.Branch;
@@ -151,6 +153,43 @@ class BlockLuPartialRefactorizationTest {
         alone.forEach((key, bus) -> {
             assertEquals(bus.getV(), afterFirst.get(key).getV(), 0, key);
             assertEquals(bus.getAngle(), afterFirst.get(key).getAngle(), 0, key);
+        });
+    }
+
+    /**
+     * Contingencies that do not change the zeros of the Jacobian (losses of generators and loads) reach the solver as
+     * new values of the same matrix, while branch contingencies change its zeros: each injection contingency gives
+     * bitwise the same results alone, interleaved with branch contingencies, and with 4 threads. Without reactive
+     * limits: with them, the results of some generator losses (e.g. B32-G, B34-G) depend on the contingencies before
+     * them with every solver, dense LU and KLU included (an issue of the load flow outside the linear solver).
+     */
+    @Test
+    void testInjectionContingencies() {
+        boolean reactiveLimits = false;
+        Network network = IeeeCdfNetworkFactory.create118();
+        List<Contingency> branches = network.getBranchStream().limit(30).map(b -> Contingency.branch(b.getId())).toList();
+        List<Contingency> injections = new ArrayList<>();
+        network.getGeneratorStream().forEach(g -> injections.add(new Contingency("G_" + g.getId(), new GeneratorContingency(g.getId()))));
+        network.getLoadStream().limit(20).forEach(l -> injections.add(new Contingency("L_" + l.getId(), new LoadContingency(l.getId()))));
+        List<Contingency> interleaved = new ArrayList<>();
+        for (int k = 0; k < injections.size(); k++) {
+            interleaved.add(branches.get(k % branches.size()));
+            interleaved.add(injections.get(k));
+        }
+        Map<String, BusResult> sequence = busResults(runSecurityAnalysis(network, interleaved, new CountingBlockLuMatrixFactory(), reactiveLimits, 1));
+        Map<String, BusResult> threads = busResults(runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), interleaved, new CountingBlockLuMatrixFactory(), reactiveLimits, 4));
+        assertEquals(sequence.keySet(), threads.keySet());
+        for (Contingency injection : injections) {
+            Map<String, BusResult> alone = busResults(runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), List.of(injection), new CountingBlockLuMatrixFactory(), reactiveLimits, 1));
+            assertFalse(alone.isEmpty(), injection.getId());
+            alone.forEach((key, bus) -> {
+                assertEquals(bus.getV(), sequence.get(key).getV(), 0, key);
+                assertEquals(bus.getAngle(), sequence.get(key).getAngle(), 0, key);
+            });
+        }
+        sequence.forEach((key, bus) -> {
+            assertEquals(bus.getV(), threads.get(key).getV(), 0, key);
+            assertEquals(bus.getAngle(), threads.get(key).getAngle(), 0, key);
         });
     }
 

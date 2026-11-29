@@ -100,7 +100,9 @@
  * and results are bit-identical for identical inputs, whatever the thread. Within a factorization, scale factors are
  * reused along a sequence of factorizations (a Newton sequence) and restart at a restore of the reference: results are
  * bit-identical for identical sequences since the last restore (or since the creation of the factorization), so that
- * they do not depend on the order of the contingencies nor on how they are split between threads.
+ * they do not depend on the order of the contingencies nor on how they are split between threads. With a reference,
+ * refactorizations of new values (Newton iterations, contingencies that do not change the zeros) depend only on the
+ * values and the reference: partial relative to it, or full with its scale factors.
  *
  * <h2>References</h2>
  * <ul>

@@ -227,6 +227,18 @@ public final class LuFactorization implements AutoCloseable {
 
     private int consecutiveRescues;
 
+    /**
+     * Forgets the rescued verdicts (D57) at the start of a contingency (reference, partial factorization or restore):
+     * the path of its factorizations must not depend on the contingencies factorized before (requirement R17). Not
+     * covered: a contingency whose first factorization is a full one ({@link #refactorize} beyond its bound, e.g.
+     * many injections lost at once) keeps the count of the previous Newton sequence, and a Newton iterate taking the
+     * partial path resets it (stickiness only saves time in pathological pairings).
+     */
+    private void resetRescues() {
+        rescuedMap = null;
+        consecutiveRescues = 0;
+    }
+
     /** Whether a checked solve since the last factorization missed the accuracy target. */
     private boolean accuracyTargetMissed;
 
@@ -282,7 +294,8 @@ public final class LuFactorization implements AutoCloseable {
      * The scaling restarts from the values of the reference at {@link #factorizeReference} and at
      * {@link #restoreReference()}, from the current values at a new map, in a new factorization, after a failed
      * factorization and when a pivot looks tiny with the reused factors, so that the results of an analysis (reference,
-     * then the Newton sequence of each contingency) do not depend on the analyses factorized before.
+     * then the Newton sequence of each contingency) do not depend on the analyses factorized before. With a reference,
+     * {@link #refactorize} uses the scale factors of the reference instead of those of the previous factorization.
      *
      * @param map the entry map of the analysis, or of another pattern mapped by {@link LuAnalysis#mapEntries(CscPattern)}
      * @param values values of the caller pattern in entry order; read during the call (and copied if refinement or a
@@ -295,10 +308,17 @@ public final class LuFactorization implements AutoCloseable {
      * @throws IllegalStateException if the factorization is closed
      */
     public void factorize(EntryMap map, double[] values) {
+        factorizeFull(map, values, false);
+    }
+
+    private void factorizeFull(EntryMap map, double[] values, boolean referenceScaling) {
         checkOpen();
         int nnz = checkValues(map, values);
         long start = System.nanoTime();
         useFactorsForFullFactorization();
+        if (referenceScaling) {
+            useReferenceScaling(map);
+        }
         boolean rescaled = beginFactorization(map, values, false);
         markPrimaryDirty();
         lastKind = FactorizationReport.Kind.FULL;
@@ -316,6 +336,86 @@ public final class LuFactorization implements AutoCloseable {
             status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), allBlocks, allBlocks.length);
         }
         completeFactorization(values, nnz, start, status);
+    }
+
+    /**
+     * Factorization of new values of the matrix, e.g. a Newton-Raphson iteration or the first factorization of a
+     * contingency whose zeros did not change, whose result depends only on these values and on the reference
+     * factorization of the map, if any ({@link #factorizeReference}), not on the factorizations in between (security
+     * and sensitivity analyses give the same results whatever the order of the contingencies, requirement R17):
+     * <ul>
+     *     <li>values differing from the reference on at most {@link #partialScanCap()} blocks (beyond the change
+     *     tolerance): a partial factorization ({@link #factorizePartial}), as a change of values and zeros;</li>
+     *     <li>otherwise: a full factorization with the scale factors of the reference (the scale factors of the
+     *     previous factorization, reused by {@link #factorize}, depend on what was factorized before).</li>
+     * </ul>
+     * With a reference for the map that is not restorable (perturbed pivots, fallback): always a full factorization
+     * with its scale factors (no partial factorization relative to it). Without reference for the map:
+     * {@link #factorize}. The detection stops at the first block beyond the bound: a pass over a few entries for a
+     * Newton iterate, whose values all change.
+     *
+     * @throws SingularMatrixException as {@link #factorize}
+     * @throws NonFiniteValueException as {@link #factorize}
+     * @throws IllegalArgumentException as {@link #factorize}
+     * @throws IllegalStateException as {@link #factorize}
+     */
+    public void refactorize(EntryMap map, double[] values) {
+        checkOpen();
+        checkValues(map, values);
+        if (map != referenceMap) {
+            factorize(map, values);
+        } else if (!reference.isRestorable() || changedBlockCountExceeds(map.pattern, values, partialScanCap())) {
+            factorizeFull(map, values, true);
+        } else {
+            factorizePartial(map, values, null, 0);
+        }
+    }
+
+    /**
+     * Largest number of blocks changed relative to the reference for which {@link #refactorize} takes the partial path:
+     * a contingency changes a few blocks, beyond a few percent of the blocks a partial factorization would hardly be
+     * cheaper than a full one.
+     */
+    int partialScanCap() {
+        return Math.max(16, analysis.blockCount / 32);
+    }
+
+    /** Whether the values differ from the reference (beyond the change tolerance) on more than {@code cap} blocks. */
+    private boolean changedBlockCountExceeds(CscPattern pattern, double[] values, int cap) {
+        ensurePartialWorkspaces();
+        int stamp = nextMarkStamp();
+        int shift = analysis.s - 1;
+        int count = 0;
+        int[] colStart = pattern.colStart;
+        int[] rowIndex = pattern.rowIndex;
+        int nnz = colStart[analysis.n];
+        for (int e = 0; e < nnz; e++) {
+            if (isChanged(values[e], referenceValues[e])) {
+                int c = columnOfEntry(colStart, e);
+                int b = Math.min(analysis.slotOfColumn[c] >> shift, analysis.slotOfRow[rowIndex[e]] >> shift);
+                if (blockMark[b] != stamp) {
+                    blockMark[b] = stamp;
+                    if (++count > cap) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Makes the scale factors of the reference those of the next full factorization (in the factors it will use), as
+     * if it had been scaled.
+     */
+    private void useReferenceScaling(EntryMap map) {
+        System.arraycopy(reference.slotRowScale, 0, factors.rowScale, 0, factors.rowScale.length);
+        System.arraycopy(reference.slotColScale, 0, factors.colScale, 0, factors.colScale.length);
+        System.arraycopy(reference.colMaxScaled, 0, factors.colMaxScaled, 0, factors.colMaxScaled.length);
+        System.arraycopy(reference.rowScale, 0, rowScale, 0, rowScale.length);
+        System.arraycopy(reference.colScale, 0, colScale, 0, colScale.length);
+        scaled = true;
+        scaledMap = map;
     }
 
     /** Validates a map and its values, returns the number of entries. */
@@ -609,6 +709,7 @@ public final class LuFactorization implements AutoCloseable {
         checkOpen();
         int nnz = checkValues(map, values);
         referenceMap = null;
+        resetRescues();
         // fresh scale factors: the reference, hence the analysis built on it, does not depend on what this object
         // factorized before (decision 16); factorized in the primary factors, from which the reference is copied
         scaled = false;
@@ -659,6 +760,7 @@ public final class LuFactorization implements AutoCloseable {
     public void factorizePartial(EntryMap map, double[] values, int[] changedColumns, int changedCount) {
         checkOpen();
         int nnz = checkValues(map, values);
+        resetRescues();
         if (changedColumns != null) {
             if (changedCount < 0 || changedCount > changedColumns.length) {
                 throw new IllegalArgumentException("Invalid number of changed columns: " + changedCount);
@@ -946,6 +1048,7 @@ public final class LuFactorization implements AutoCloseable {
         if (referenceMap == null) {
             throw new IllegalStateException("No reference factorization");
         }
+        resetRescues();
         if (!reference.isRestorable()) {
             // fresh scale factors, as when the reference was factorized: the same factorization again
             scaled = false;
@@ -2052,6 +2155,8 @@ public final class LuFactorization implements AutoCloseable {
                     int c = f.analysis.columnOfSlot[slot];
                     if (r >= 0) {
                         f.rowScale[r] = rowScale[r];
+                    }
+                    if (c >= 0) {
                         f.colScale[c] = colScale[c];
                     }
                 }

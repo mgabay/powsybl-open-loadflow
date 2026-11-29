@@ -239,13 +239,15 @@ class BlockLuMatrixFromArraysTest {
                     partials++;
                 }
                 assertSolvesAsDense(matrix, lu);
+                // new values of the same matrix (Newton-Raphson iteration, contingency without change of zeros): with a
+                // reference, a factorization depending only on the values, the same as a change of values and zeros
                 lu.update(true);
-                assertEquals(FactorizationReport.Kind.FULL, factorization.report().kind());
+                assertEquals(kind, factorization.report().kind());
                 assertSolvesAsDense(matrix, lu);
                 matrix.setAtIndex(diagonal, 4);
             }
             assertTrue(partials > 0);
-            assertEquals(partials, structured.getCounters().getPartialFactorizations());
+            assertEquals(2L * partials, structured.getCounters().getPartialFactorizations());
             // back to the reference values: a partial factorization without any change
             lu.update(false);
             assertEquals(FactorizationReport.Kind.PARTIAL, factorization.report().kind());

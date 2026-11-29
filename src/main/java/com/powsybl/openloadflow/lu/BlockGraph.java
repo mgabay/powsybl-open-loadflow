@@ -49,39 +49,62 @@ final class BlockGraph {
      */
     static BlockGraph of(CscPattern pattern, int[] nodeOfRow, int[] nodeOfColumn, int[] weight) {
         int nodeCount = weight.length;
+        int n = pattern.n;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;
-        // directed edges (both directions) in node-major order, with duplicates, then deduplicated and sorted
+        // columns grouped by node (counting sort), so that the row nodes of each node can be deduplicated at once: the
+        // deduplicated directed edges are ~4 times fewer than the entries of a matrix of 2x2 blocks
+        int[] nodeColStart = new int[nodeCount + 1];
+        for (int j = 0; j < n; j++) {
+            nodeColStart[nodeOfColumn[j] + 1]++;
+        }
+        for (int v = 0; v < nodeCount; v++) {
+            nodeColStart[v + 1] += nodeColStart[v];
+        }
+        int[] columns = new int[n];
+        int[] fill = Arrays.copyOf(nodeColStart, nodeCount);
+        for (int j = 0; j < n; j++) {
+            columns[fill[nodeOfColumn[j]]++] = j;
+        }
+        // directed edges column node -> row node, deduplicated, and the size of each symmetrized list (with duplicates)
+        int[] mark = new int[nodeCount];
+        Arrays.fill(mark, -1);
+        int[] directedStart = new int[nodeCount + 1];
+        int[] directed = new int[pattern.nonZeroCount()];
         int[] count = new int[nodeCount + 1];
-        for (int j = 0; j < pattern.n; j++) {
-            int c = nodeOfColumn[j];
-            for (int e = colStart[j]; e < colStart[j + 1]; e++) {
-                int r = nodeOfRow[rowIndex[e]];
-                if (r != c) {
-                    count[r + 1]++;
-                    count[c + 1]++;
+        int size = 0;
+        for (int c = 0; c < nodeCount; c++) {
+            mark[c] = c; // no self loop
+            for (int p = nodeColStart[c]; p < nodeColStart[c + 1]; p++) {
+                int j = columns[p];
+                for (int e = colStart[j]; e < colStart[j + 1]; e++) {
+                    int r = nodeOfRow[rowIndex[e]];
+                    if (mark[r] != c) {
+                        mark[r] = c;
+                        directed[size++] = r;
+                        count[r + 1]++;
+                    }
                 }
             }
+            count[c + 1] += size - directedStart[c];
+            directedStart[c + 1] = size;
         }
         for (int v = 0; v < nodeCount; v++) {
             count[v + 1] += count[v];
         }
+        // both directions, then deduplicated and sorted
         int[] edges = new int[count[nodeCount]];
-        int[] fill = Arrays.copyOf(count, nodeCount);
-        for (int j = 0; j < pattern.n; j++) {
-            int c = nodeOfColumn[j];
-            for (int e = colStart[j]; e < colStart[j + 1]; e++) {
-                int r = nodeOfRow[rowIndex[e]];
-                if (r != c) {
-                    edges[fill[r]++] = c;
-                    edges[fill[c]++] = r;
-                }
+        fill = Arrays.copyOf(count, nodeCount);
+        for (int c = 0; c < nodeCount; c++) {
+            for (int p = directedStart[c]; p < directedStart[c + 1]; p++) {
+                int r = directed[p];
+                edges[fill[r]++] = c;
+                edges[fill[c]++] = r;
             }
         }
-        int[] mark = new int[nodeCount];
         Arrays.fill(mark, -1);
         int[] adjStart = new int[nodeCount + 1];
-        int size = 0;
+        size = 0;
         for (int v = 0; v < nodeCount; v++) {
             int start = size;
             for (int p = count[v]; p < count[v + 1]; p++) {
@@ -95,6 +118,31 @@ final class BlockGraph {
             adjStart[v + 1] = size;
         }
         return new BlockGraph(nodeCount, adjStart, Arrays.copyOf(edges, size), weight);
+    }
+
+    /**
+     * Returns the same graph with its nodes renumbered.
+     *
+     * @param label new number of each node (a permutation)
+     * @param newWeight weight of each node in the new numbering (kept, not copied)
+     */
+    BlockGraph relabel(int[] label, int[] newWeight) {
+        int[] newStart = new int[nodeCount + 1];
+        for (int v = 0; v < nodeCount; v++) {
+            newStart[label[v] + 1] = degree(v);
+        }
+        for (int v = 0; v < nodeCount; v++) {
+            newStart[v + 1] += newStart[v];
+        }
+        int[] newAdjacency = new int[adjacency.length];
+        for (int v = 0; v < nodeCount; v++) {
+            int q = newStart[label[v]];
+            for (int p = adjStart[v]; p < adjStart[v + 1]; p++) {
+                newAdjacency[q++] = label[adjacency[p]];
+            }
+            Arrays.sort(newAdjacency, newStart[label[v]], q);
+        }
+        return new BlockGraph(nodeCount, newStart, newAdjacency, newWeight);
     }
 
     /**

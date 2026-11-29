@@ -46,9 +46,12 @@ public final class EntryMap {
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;
         int ss = s * s;
+        // s is 1 or 2: block of a slot = slot >> shift, position in the block = slot & (s - 1) (no integer division)
+        int shift = s - 1;
+        int inBlock = s - 1;
         colEntryStart = new int[blockCount + 1];
         for (int c = 0; c < pattern.n; c++) {
-            colEntryStart[slotOfColumn[c] / s + 1] += colStart[c + 1] - colStart[c];
+            colEntryStart[(slotOfColumn[c] >> shift) + 1] += colStart[c + 1] - colStart[c];
         }
         for (int b = 0; b < blockCount; b++) {
             colEntryStart[b + 1] += colEntryStart[b];
@@ -64,13 +67,13 @@ public final class EntryMap {
             if (c < 0) {
                 continue;
             }
-            int block = slot / s;
-            int columnInBlock = slot % s;
+            int block = slot >> shift;
+            int columnInBlock = slot & inBlock;
             for (int e = colStart[c]; e < colStart[c + 1]; e++) {
                 int rowSlot = slotOfRow[rowIndex[e]];
                 int q = fill[block]++;
                 entry[q] = e;
-                dest[q] = ss * (rowSlot / s) + s * columnInBlock + rowSlot % s;
+                dest[q] = ss * (rowSlot >> shift) + s * columnInBlock + (rowSlot & inBlock);
             }
         }
         padStart = new int[blockCount + 1];

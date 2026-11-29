@@ -38,6 +38,23 @@ class LuAnalysisTest {
         }
     }
 
+    @Test
+    void invariantsWithOneKernelBlockPerItem() {
+        // items of size <= 2 on the 2x2 kernel (or 1 on the scalar one): the symbolic pattern comes from the ordering
+        Random random = new Random(SEED + 1);
+        for (int trial = 0; trial < 300; trial++) {
+            boolean scalar = trial % 2 == 0;
+            RandomSystems.Params params = RandomSystems.Params.DEFAULT
+                    .withMaxItems(1 + random.nextInt(40))
+                    .withItemSize(scalar ? 1 : 2);
+            RandomSystems.Case c = RandomSystems.generate(random, params);
+            LuOptions.KernelSelection kernel = scalar ? LuOptions.KernelSelection.SCALAR : LuOptions.KernelSelection.BLOCK_2X2;
+            LuAnalysis a = LuAnalysis.analyze(c.matrix().pattern(), c.blocks(), LuOptions.builder().kernel(kernel).build());
+            assertEquals(c.blocks().itemCount(), a.blockCount());
+            checkInvariants(a, c, "seed " + (SEED + 1) + " trial " + trial + " " + kernel + " " + c.description());
+        }
+    }
+
     static void checkInvariants(LuAnalysis a, RandomSystems.Case c, String context) {
         CscPattern pattern = c.matrix().pattern();
         int n = pattern.size();

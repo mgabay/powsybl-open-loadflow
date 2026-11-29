@@ -149,6 +149,9 @@ class MinimumDegreeOrderingTest {
             String context = "seed " + seed + " trial " + trial;
             int[] md = MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE);
             assertPermutation(md, n);
+            // degrees from 1 (or 3) up kept in the heap rather than in the buckets: same order
+            assertArrayEquals(md, MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE, 1, null), context);
+            assertArrayEquals(md, MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE, 3, null), context);
             // each step eliminates a node of minimum weighted degree, smallest number first
             List<TreeSet<Integer>> adj = sets(g);
             boolean[] done = new boolean[n];
@@ -184,6 +187,103 @@ class MinimumDegreeOrderingTest {
             assertFalse(result.workCapReached());
             assertEquals(0, result.denseNodeCount());
         }
+    }
+
+    @Test
+    void filledPatternIsTheEliminationPattern() {
+        Random random = new Random(13);
+        for (int trial = 0; trial < 200; trial++) {
+            int n = 1 + random.nextInt(30);
+            BlockGraph g = randomGraph(random, n, 0.02 + 0.2 * random.nextDouble());
+            BlockOrdering.Result result = new MinimumDegreeOrdering().order(g, LuOptions.DEFAULT);
+            int[] order = result.order();
+            int[] position = MinimumDegreeOrdering.inverse(order);
+            // brute force: eliminating in the returned (postordered) order, the neighbors of each node are its column
+            List<TreeSet<Integer>> adj = sets(g);
+            for (int k = 0; k < n; k++) {
+                TreeSet<Integer> nb = adj.get(order[k]);
+                int[] expected = nb.stream().mapToInt(u -> position[u]).sorted().toArray();
+                int[] actual = Arrays.copyOfRange(result.filledColumns(), result.filledColumnStart()[k], result.filledColumnStart()[k + 1]);
+                assertArrayEquals(expected, actual, "trial " + trial + " position " + k);
+                for (int u : nb) {
+                    adj.get(u).remove(order[k]);
+                    for (int w : nb) {
+                        if (w != u) {
+                            adj.get(u).add(w);
+                        }
+                    }
+                }
+            }
+            // and the recorded parents are those of the elimination tree
+            int[] md = MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE);
+            MinimumDegreeOrdering.FilledPattern filled = new MinimumDegreeOrdering.FilledPattern(n, 0);
+            MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE, MinimumDegreeOrdering.BUCKET_DEGREE_LIMIT, filled);
+            int[] mdPosition = MinimumDegreeOrdering.inverse(md);
+            assertArrayEquals(EliminationTree.parents(g, md, mdPosition), filled.parents(mdPosition));
+        }
+    }
+
+    @Test
+    void noFilledPatternWithDenseNodesOrWorkCap() {
+        int n = 41;
+        int[] edges = new int[2 * (n - 1)];
+        for (int i = 1; i < n; i++) {
+            edges[2 * i - 2] = 0;
+            edges[2 * i - 1] = i;
+        }
+        BlockGraph star = graph(ones(n), edges);
+        assertNull(new MinimumDegreeOrdering().order(star, LuOptions.builder().denseNodeFactor(1).build()).filledColumns());
+        assertNotNull(new MinimumDegreeOrdering().order(star, LuOptions.DEFAULT).filledColumns());
+        assertNull(new MinimumDegreeOrdering().order(star, LuOptions.builder().orderingWorkCapFactor(0.01).build()).filledColumns());
+    }
+
+    @Test
+    void graphOfRandomPatternsMatchesBruteForce() {
+        Random random = new Random(17);
+        for (int trial = 0; trial < 200; trial++) {
+            int n = 1 + random.nextInt(30);
+            int nodes = 1 + random.nextInt(n);
+            int[] nodeOfRow = new int[n];
+            int[] nodeOfColumn = new int[n];
+            for (int k = 0; k < n; k++) {
+                nodeOfRow[k] = random.nextInt(nodes);
+                nodeOfColumn[k] = random.nextInt(nodes);
+            }
+            CscMatrix.Builder b = CscMatrix.builder(n);
+            List<TreeSet<Integer>> expected = new ArrayList<>();
+            for (int v = 0; v < nodes; v++) {
+                expected.add(new TreeSet<>());
+            }
+            for (int j = 0; j < n; j++) {
+                for (int i = 0; i < n; i++) {
+                    if (random.nextDouble() < 0.15) {
+                        b.add(i, j, 1);
+                        int r = nodeOfRow[i];
+                        int c = nodeOfColumn[j];
+                        if (r != c) {
+                            expected.get(r).add(c);
+                            expected.get(c).add(r);
+                        }
+                    }
+                }
+            }
+            BlockGraph g = BlockGraph.of(b.build().pattern(), nodeOfRow, nodeOfColumn, ones(nodes));
+            for (int v = 0; v < nodes; v++) {
+                int[] actual = Arrays.copyOfRange(g.adjacency, g.adjStart[v], g.adjStart[v + 1]);
+                assertArrayEquals(expected.get(v).stream().mapToInt(Integer::intValue).toArray(), actual, "trial " + trial + " node " + v);
+            }
+        }
+    }
+
+    @Test
+    void relabel() {
+        // path 0 - 1 - 2 renumbered 0 -> 2, 1 -> 0, 2 -> 1: edges 2 - 0 - 1
+        BlockGraph g = graph(ones(3), 0, 1, 1, 2);
+        int[] weight = {5, 6, 7};
+        BlockGraph r = g.relabel(new int[] {2, 0, 1}, weight);
+        assertArrayEquals(new int[] {0, 2, 3, 4}, r.adjStart);
+        assertArrayEquals(new int[] {1, 2, 0, 0}, r.adjacency);
+        assertSame(weight, r.weight);
     }
 
     @Test

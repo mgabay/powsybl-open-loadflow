@@ -55,7 +55,7 @@ final class Block2Kernel implements NumericKernel {
         final double[] cs = f.colScale;
         final double[] colMaxU = f.colMaxU;
         double minPivot = Double.POSITIVE_INFINITY;
-        double maxL = 0;
+        long maxLBits = 0; // largest scaled |L| entry, as raw bits (see maxBits)
         int swaps = 0;
         double acc = 0;
         f.perturbed = 0;
@@ -69,8 +69,8 @@ final class Block2Kernel implements NumericKernel {
             }
             final double c0 = cs[2 * j];
             final double c1 = cs[2 * j + 1];
-            double uMax0 = 0;
-            double uMax1 = 0;
+            long uMax0 = 0;
+            long uMax1 = 0;
             for (int q = uColStart[j]; q < uColStart[j + 1]; q++) {
                 final int k = uColBlock[q];
                 final int xk = 4 * k;
@@ -90,8 +90,8 @@ final class Block2Kernel implements NumericKernel {
                 acc += 0 * (u0 + u1 + u2 + u3);
                 final double rk0 = rs[2 * k];
                 final double rk1 = rs[2 * k + 1];
-                uMax0 = Math.max(uMax0, Math.max(Math.abs(u0) * rk0, Math.abs(u1) * rk1) * c0);
-                uMax1 = Math.max(uMax1, Math.max(Math.abs(u2) * rk0, Math.abs(u3) * rk1) * c1);
+                uMax0 = Math.max(uMax0, Math.max(bits(Math.abs(u0) * rk0 * c0), bits(Math.abs(u1) * rk1 * c0)));
+                uMax1 = Math.max(uMax1, Math.max(bits(Math.abs(u2) * rk0 * c1), bits(Math.abs(u3) * rk1 * c1)));
                 for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
                     final int xi = 4 * lBlockRow[p];
                     final int l = 4 * p;
@@ -158,8 +158,8 @@ final class Block2Kernel implements NumericKernel {
             }
             minPivot = Math.min(minPivot, Math.min(scaledA, scaledU));
             swaps += p;
-            colMaxU[2 * j] = Math.max(uMax0, Math.abs(a) * scaleA);
-            colMaxU[2 * j + 1] = Math.max(uMax1, Math.max(Math.abs(b) * rp, Math.abs(u) * rq) * c1);
+            colMaxU[2 * j] = Math.max(Double.longBitsToDouble(uMax0), Math.abs(a) * scaleA);
+            colMaxU[2 * j + 1] = Math.max(Double.longBitsToDouble(uMax1), Math.max(Math.abs(b) * rp, Math.abs(u) * rq) * c1);
             final double invA = 1 / a;
             final double invU = 1 / u;
             d[xj] = m;
@@ -196,18 +196,29 @@ final class Block2Kernel implements NumericKernel {
                 acc += 0 * (l0 + l1 + l2 + l3);
                 final double ri0 = rs[2 * i];
                 final double ri1 = rs[2 * i + 1];
-                maxL = Math.max(maxL, Math.max(Math.max(Math.abs(l0) * ri0, Math.abs(l1) * ri1) * invR0,
-                        Math.max(Math.abs(l2) * ri0, Math.abs(l3) * ri1) * invR1));
+                maxLBits = Math.max(maxLBits, Math.max(Math.max(bits(Math.abs(l0) * ri0 * invR0), bits(Math.abs(l1) * ri1 * invR0)),
+                        Math.max(bits(Math.abs(l2) * ri0 * invR1), bits(Math.abs(l3) * ri1 * invR1))));
             }
         }
         f.minPivot = minPivot;
-        f.maxL = maxL;
+        f.maxL = Double.longBitsToDouble(maxLBits);
         f.swaps = swaps;
         if (Double.isNaN(acc)) {
             f.failedBlock = -1;
             return Factors.NON_FINITE;
         }
         return Factors.OK;
+    }
+
+    /**
+     * Raw bits of a non-negative double: their order as signed longs is the order of the values (and a positive NaN,
+     * which {@code Math.abs} gives, is above infinity), so maxima of magnitudes are taken on longs. {@code Math.max} on
+     * doubles handles NaN and signed zeros with a sequence of instructions whose latency, in the running maxima of the
+     * indicators, cost about 10% of a refactorization (RTE 6515); the long maximum is a conditional move. Scale factors
+     * are powers of 2, so applying them to each entry before the maximum gives the same value as after it.
+     */
+    private static long bits(double magnitude) {
+        return Double.doubleToRawLongBits(magnitude);
     }
 
     @Override

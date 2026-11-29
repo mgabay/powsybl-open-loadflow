@@ -525,4 +525,21 @@ class LuFactorizationTest {
             }
         }
     }
+
+    @Test
+    void powerOfTwoScaleMatchesScalb() {
+        // the bit construction must give exactly 2^-e, from the largest normal down to subnormal maxima
+        double[] maxima = {1, 1.5, 2, 0.75, 3e-300, Double.MIN_NORMAL, Double.MIN_VALUE, 1e-310, 1e300, Double.MAX_VALUE, 0x1.0p1022, 0x1.0p1023};
+        for (double max : maxima) {
+            double expected = Math.scalb(1.0, -Math.getExponent(max));
+            assertEquals(Double.doubleToRawLongBits(expected), Double.doubleToRawLongBits(LuFactorization.powerOfTwoScale(max)), "max " + max);
+            double scaled = max * LuFactorization.powerOfTwoScale(max);
+            if (max >= Double.MIN_NORMAL) {
+                assertTrue(scaled >= 1 && scaled < 2, "max " + max);
+            }
+        }
+        assertEquals(1, LuFactorization.powerOfTwoScale(0));
+        assertEquals(1, LuFactorization.powerOfTwoScale(Double.NaN));
+        assertEquals(1, LuFactorization.powerOfTwoScale(Double.POSITIVE_INFINITY));
+    }
 }

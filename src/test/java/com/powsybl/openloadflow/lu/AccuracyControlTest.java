@@ -372,8 +372,8 @@ class AccuracyControlTest {
         // 9 and 12 independent copies of an exactly singular AC Jacobian (lost angle reference) on the diagonal: one
         // perturbed pivot each, above the correction's rank cap. The perturbed factors are used as they are, the
         // condition estimate then sees the perturbed matrix (about 1e11), but the refinement of its solves does not
-        // converge: reported singular. With the cap reached by regular blocks, refinement converges and the matrix is
-        // regular.
+        // converge: the threshold-pivoting fallback factorizes the matrix itself, whose condition estimate reports it
+        // singular. With the cap reached by regular blocks, refinement converges and the matrix is regular.
         Random random = new Random(17);
         for (int copies : new int[] {LowRankCorrection.MAX_RANK + 1, 12}) {
             double[][] big = blockDiagonal(random, copies, 0);
@@ -381,7 +381,8 @@ class AccuracyControlTest {
             LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(big.length / 2), LuOptions.DEFAULT);
             try (LuFactorization f = a.newFactorization()) {
                 SingularMatrixException e = assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), m.values()));
-                assertTrue(e.getMessage().contains("refinement does not converge"), e.getMessage());
+                assertTrue(e.getMessage().contains("condition number"), e.getMessage());
+                assertTrue(f.counters().getFallbacks() > 0);
             }
         }
         // regular Jacobians whose leaf blocks of the elimination tree (pivot block = original block) are all made

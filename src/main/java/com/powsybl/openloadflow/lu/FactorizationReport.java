@@ -47,6 +47,11 @@ public record FactorizationReport(double minScaledPivot,
         /** Partial factorization: the elimination tree paths of the changed blocks recomputed from the reference. */
         PARTIAL,
         /** Partial factorization requested, full factorization done (see {@link LuFactorization#factorizePartial}). */
-        PARTIAL_REQUESTED_FULL_PERFORMED
+        PARTIAL_REQUESTED_FULL_PERFORMED,
+        /**
+         * Factorization replaced, for its values, by the threshold-pivoting fallback (the indicators are those of the
+         * static factorization).
+         */
+        FALLBACK
     }
 }

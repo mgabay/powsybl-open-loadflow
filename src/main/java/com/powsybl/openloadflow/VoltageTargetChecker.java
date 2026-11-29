@@ -11,6 +11,7 @@ import com.google.common.base.Stopwatch;
 import com.powsybl.commons.report.ReportNode;
 import com.powsybl.iidm.network.Network;
 import com.powsybl.loadflow.LoadFlowParameters;
+import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.math.matrix.SparseMatrixFactory;
 import com.powsybl.openloadflow.ac.AcLoadFlowParameters;
@@ -124,6 +125,10 @@ public class VoltageTargetChecker {
                     }
                 }
             }
+        } catch (MatrixException e) {
+            // floating components are grounded (exact impedances): a singular admittance matrix is not expected, the
+            // check is skipped rather than failing the load flow
+            LOGGER.warn("Network {}: voltage targets check skipped (incomplete), the admittance matrix decomposition failed: {}", network, e.getMessage());
         }
     }
 

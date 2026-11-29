@@ -599,8 +599,9 @@ public final class LuFactorization implements AutoCloseable {
      * @param values the new values
      * @param changedColumns null, or caller columns whose entries changed (for example the end buses of an outaged
      *                       branch): with the {@link LuOptions.AccuracyPolicy#STRICT} policy, the solver verifies that
-     *                       every changed block is the block of one of these columns, and throws
-     *                       {@link IllegalStateException} otherwise; it is not used to skip the comparison
+     *                       every changed entry lies in one of these columns (or in the block of one of them), and
+     *                       throws {@link IllegalStateException} otherwise, before any change (the current
+     *                       factorization stays valid); it is not used to skip the comparison
      * @param changedCount the number of columns in {@code changedColumns}
      * @throws SingularMatrixException as {@link #factorize}
      * @throws NonFiniteValueException as {@link #factorize}
@@ -625,15 +626,16 @@ public final class LuFactorization implements AutoCloseable {
             return;
         }
         long start = System.nanoTime();
+        ensurePartialWorkspaces();
+        if (changedColumns != null && options.accuracyPolicy() == LuOptions.AccuracyPolicy.STRICT) {
+            // before anything changes: a rejected call keeps the current factorization
+            verifyChangeSet(map.pattern, values, changedColumns, changedCount);
+        }
         // from here the working factors change: no valid factorization until this one completes
         factorized = false;
         snapshotValid = false;
         restoreWorkingState();
-        ensurePartialWorkspaces();
         int changed = changedBlocks(map.pattern, values);
-        if (changedColumns != null && options.accuracyPolicy() == LuOptions.AccuracyPolicy.STRICT) {
-            verifyChangeSet(changedColumns, changedCount, changed);
-        }
         int pathCount = treePaths(changedList, 0, changed, null, pathBlocks);
         double work = 0;
         for (int t = 0; t < pathCount; t++) {
@@ -708,14 +710,7 @@ public final class LuFactorization implements AutoCloseable {
         // flat comparison (changes are few), then the column of each changed entry by binary search
         for (int e = 0; e < nnz; e++) {
             if (Double.doubleToRawLongBits(values[e]) != Double.doubleToRawLongBits(referenceValues[e])) {
-                int c = Arrays.binarySearch(colStart, 0, analysis.n + 1, e);
-                if (c < 0) {
-                    c = -c - 2; // insertion point - 1: the column whose range contains e
-                } else {
-                    while (colStart[c + 1] == e) {
-                        c++; // e starts column c, or a later one when columns are empty
-                    }
-                }
+                int c = columnOfEntry(colStart, e);
                 int b = Math.min(analysis.slotOfColumn[c] >> shift, analysis.slotOfRow[rowIndex[e]] >> shift);
                 if (blockMark[b] != stamp) {
                     blockMark[b] = stamp;
@@ -726,17 +721,36 @@ public final class LuFactorization implements AutoCloseable {
         return count;
     }
 
-    private void verifyChangeSet(int[] changedColumns, int changedCount, int changed) {
+    /** Column of entry {@code e}, by binary search in the column starts (changes are few). */
+    private int columnOfEntry(int[] colStart, int e) {
+        int c = Arrays.binarySearch(colStart, 0, analysis.n + 1, e);
+        if (c < 0) {
+            return -c - 2; // insertion point - 1: the column whose range contains e
+        }
+        while (colStart[c + 1] == e) {
+            c++; // e starts column c, or a later one when columns are empty
+        }
+        return c;
+    }
+
+    /**
+     * Verifies that every entry whose value differs from the reference lies in one of the caller's changed columns (in
+     * the block of one of them), and throws {@link IllegalStateException} otherwise.
+     */
+    private void verifyChangeSet(CscPattern pattern, double[] values, int[] changedColumns, int changedCount) {
         int stamp = nextMarkStamp();
         int shift = analysis.s - 1;
         for (int k = 0; k < changedCount; k++) {
             blockMark[analysis.slotOfColumn[changedColumns[k]] >> shift] = stamp;
         }
-        for (int t = 0; t < changed; t++) {
-            int b = changedList[t];
-            if (blockMark[b] != stamp) {
-                throw new IllegalStateException("The caller change set misses the block of column " + analysis.columnOfSlot[analysis.s * b]
-                        + " (" + changed + " changed blocks)");
+        int nnz = pattern.colStart[analysis.n];
+        for (int e = 0; e < nnz; e++) {
+            if (Double.doubleToRawLongBits(values[e]) != Double.doubleToRawLongBits(referenceValues[e])) {
+                int c = columnOfEntry(pattern.colStart, e);
+                if (blockMark[analysis.slotOfColumn[c] >> shift] != stamp) {
+                    throw new IllegalStateException("The caller change set misses column " + c + " (changed entry at row "
+                            + pattern.rowIndex[e] + ")");
+                }
             }
         }
     }

@@ -23,6 +23,7 @@ import com.powsybl.openloadflow.lf.outerloop.OuterLoopResult;
 import com.powsybl.openloadflow.lf.outerloop.OuterLoopStatus;
 import com.powsybl.openloadflow.lf.util.LfReports;
 import com.powsybl.openloadflow.network.*;
+import com.powsybl.openloadflow.util.BufferedDenseMatrix;
 import org.apache.commons.lang3.mutable.MutableObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -122,7 +123,7 @@ public class IncrementalShuntVoltageControlOuterLoop extends AbstractShuntVoltag
             int nRows = equationSystem.getIndex().getColumnCount();
             int nColumns = controllerShunts.size();
 
-            DenseMatrix rhs = new DenseMatrix(nRows, nColumns);
+            DenseMatrix rhs = new BufferedDenseMatrix(nRows, nColumns);
             for (LfShunt controllerShunt : controllerShunts) {
                 equationSystem.getEquation(controllerShunt.getNum(), AcEquationType.SHUNT_TARGET_B)
                         .ifPresent(equation -> rhs.set(equation.getColumn(), controllerShuntIndex[controllerShunt.getNum()], 1d));

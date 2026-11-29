@@ -16,6 +16,10 @@ import com.powsybl.iidm.network.Branch;
 import com.powsybl.iidm.network.Bus;
 import com.powsybl.iidm.network.Generator;
 import com.powsybl.iidm.network.Network;
+import com.powsybl.iidm.network.PhaseTapChanger;
+import com.powsybl.iidm.network.TwoWindingsTransformer;
+import com.powsybl.iidm.network.extensions.SecondaryVoltageControlAdder;
+import com.powsybl.iidm.network.regulation.RegulationMode;
 import com.powsybl.loadflow.LoadFlow;
 import com.powsybl.loadflow.LoadFlowParameters;
 import com.powsybl.loadflow.LoadFlowResult;
@@ -26,6 +30,9 @@ import com.powsybl.openloadflow.lu.BlockStructure;
 import com.powsybl.openloadflow.network.SlackBusSelectionMode;
 import com.powsybl.openloadflow.sa.OpenSecurityAnalysisProvider;
 import com.powsybl.openloadflow.sensi.OpenSensitivityAnalysisProvider;
+import com.powsybl.openloadflow.test.networks.PhaseControlFactory;
+import com.powsybl.openloadflow.test.networks.ShuntNetworkFactory;
+import com.powsybl.openloadflow.test.networks.VoltageControlNetworkFactory;
 import com.powsybl.openloadflow.util.lu.BlockLuMatrix;
 import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import com.powsybl.security.SecurityAnalysisParameters;
@@ -156,6 +163,126 @@ class BlockLuMatrixFactoryAnalysesTest {
                 assertEquals(branch.getTerminal2().getQ(), other.getTerminal2().getQ(), FLOW_TOLERANCE, branch.getId());
             }
         }
+    }
+
+    /** Load flow with the block LU solver, against the dense LU; returns the network solved with the block LU. */
+    private static Network assertSameLoadFlow(Supplier<Network> supplier, LoadFlowParameters parameters) {
+        Network expected = supplier.get();
+        Network actual = supplier.get();
+        LoadFlowResult expectedResult = new LoadFlow.Runner(new OpenLoadFlowProvider(new DenseMatrixFactory())).run(expected, parameters);
+        LoadFlowResult actualResult = new LoadFlow.Runner(new OpenLoadFlowProvider(new BlockLuMatrixFactory())).run(actual, parameters);
+        assertTrue(actualResult.isFullyConverged());
+        assertEquals(expectedResult.getComponentResults().getFirst().getIterationCount(), actualResult.getComponentResults().getFirst().getIterationCount());
+        for (Bus bus : expected.getBusView().getBuses()) {
+            Bus other = actual.getBusView().getBus(bus.getId());
+            assertEquals(bus.getV(), other.getV(), STATE_TOLERANCE, bus.getId());
+            assertEquals(bus.getAngle(), other.getAngle(), STATE_TOLERANCE, bus.getId());
+        }
+        expected.getTwoWindingsTransformers().forEach(t -> {
+            TwoWindingsTransformer other = actual.getTwoWindingsTransformer(t.getId());
+            t.getOptionalRatioTapChanger().ifPresent(rtc -> assertEquals(rtc.getSolvedTapPosition(), other.getRatioTapChanger().getSolvedTapPosition(), t.getId()));
+            t.getOptionalPhaseTapChanger().ifPresent(ptc -> assertEquals(ptc.getSolvedTapPosition(), other.getPhaseTapChanger().getSolvedTapPosition(), t.getId()));
+        });
+        expected.getShuntCompensators().forEach(sc -> assertEquals(sc.getSolvedSectionCount(), actual.getShuntCompensator(sc.getId()).getSolvedSectionCount(), sc.getId()));
+        return actual;
+    }
+
+    /**
+     * Outer loops solving sensitivities with the Jacobian (multiple right-hand sides in bulk buffers): incremental
+     * transformer voltage and reactive power controls, shunt voltage control, phase shifter current limiter (AC) and
+     * active power control (DC), and secondary voltage control. Each case checks that its outer loop acted (a tap,
+     * a section or a generator target moved), so that its sensitivities were solved.
+     */
+    @Test
+    void testIncrementalOuterLoops() {
+        LoadFlowParameters transformer = new LoadFlowParameters().setTransformerVoltageControlOn(true);
+        OpenLoadFlowParameters.create(transformer).setTransformerVoltageControlMode(OpenLoadFlowParameters.TransformerVoltageControlMode.INCREMENTAL_VOLTAGE_CONTROL);
+        Network network = assertSameLoadFlow(() -> {
+            Network n = VoltageControlNetworkFactory.createNetworkWithT2wt();
+            TwoWindingsTransformer t2wt = n.getTwoWindingsTransformer("T2wT");
+            t2wt.getRatioTapChanger()
+                    .setTapPosition(1)
+                    .getVoltageRegulation()
+                        .setTerminal(t2wt.getTerminal2(), 34.0)
+                        .setTargetDeadband(0)
+                        .setRegulating(true);
+            return n;
+        }, transformer);
+        assertNotEquals(1, network.getTwoWindingsTransformer("T2wT").getRatioTapChanger().getSolvedTapPosition());
+
+        LoadFlowParameters reactive = new LoadFlowParameters().setTransformerVoltageControlOn(false).setDistributedSlack(false);
+        OpenLoadFlowParameters.create(reactive).setTransformerReactivePowerControl(true).setSlackBusSelectionMode(SlackBusSelectionMode.FIRST);
+        network = assertSameLoadFlow(() -> {
+            Network n = VoltageControlNetworkFactory.createNetworkWithT2wt();
+            TwoWindingsTransformer t2wt = n.getTwoWindingsTransformer("T2wT");
+            t2wt.getRatioTapChanger()
+                    .setTapPosition(0)
+                    .newVoltageRegulation()
+                        .withMode(RegulationMode.REACTIVE_POWER)
+                        .withTargetDeadband(0)
+                        .withTargetValue(-0.55)
+                        .withTerminal(t2wt.getTerminal1())
+                        .withRegulating(true)
+                        .build();
+            return n;
+        }, reactive);
+        assertNotEquals(0, network.getTwoWindingsTransformer("T2wT").getRatioTapChanger().getSolvedTapPosition());
+
+        LoadFlowParameters shunt = new LoadFlowParameters().setShuntCompensatorVoltageControlOn(true);
+        OpenLoadFlowParameters.create(shunt).setShuntVoltageControlMode(OpenLoadFlowParameters.ShuntVoltageControlMode.INCREMENTAL_VOLTAGE_CONTROL);
+        Network shuntNetwork = ShuntNetworkFactory.createWithTwoShuntCompensators();
+        Map<String, Integer> sections = new TreeMap<>();
+        shuntNetwork.getShuntCompensators().forEach(sc -> sections.put(sc.getId(), sc.getSectionCount()));
+        network = assertSameLoadFlow(ShuntNetworkFactory::createWithTwoShuntCompensators, shunt);
+        assertTrue(network.getShuntCompensatorStream().anyMatch(sc -> sc.getSolvedSectionCount() != sections.get(sc.getId())));
+
+        LoadFlowParameters phase = new LoadFlowParameters().setPhaseShifterRegulationOn(true);
+        OpenLoadFlowParameters.create(phase).setPhaseShifterControlMode(OpenLoadFlowParameters.PhaseShifterControlMode.INCREMENTAL);
+        network = assertSameLoadFlow(() -> {
+            Network n = PhaseControlFactory.createNetworkWithT2wt();
+            TwoWindingsTransformer ps1 = n.getTwoWindingsTransformer("PS1");
+            ps1.getPhaseTapChanger()
+                    .setRegulationMode(PhaseTapChanger.RegulationMode.CURRENT_LIMITER)
+                    .setTargetDeadband(1)
+                    .setRegulating(true)
+                    .setTapPosition(2)
+                    .setRegulationTerminal(ps1.getTerminal1())
+                    .setRegulationValue(83);
+            return n;
+        }, phase);
+        assertNotEquals(2, network.getTwoWindingsTransformer("PS1").getPhaseTapChanger().getSolvedTapPosition());
+
+        // DC: active power control of the phase shifter
+        LoadFlowParameters dcPhase = new LoadFlowParameters().setDc(true).setPhaseShifterRegulationOn(true);
+        network = assertSameLoadFlow(() -> {
+            Network n = PhaseControlFactory.createNetworkWithT2wt();
+            n.getTwoWindingsTransformer("PS1").getPhaseTapChanger()
+                    .setRegulationMode(PhaseTapChanger.RegulationMode.ACTIVE_POWER_CONTROL)
+                    .setTargetDeadband(1)
+                    .setRegulating(true)
+                    .setRegulationValue(83);
+            return n;
+        }, dcPhase);
+        assertNotEquals(1, network.getTwoWindingsTransformer("PS1").getPhaseTapChanger().getSolvedTapPosition());
+
+        LoadFlowParameters secondary = new LoadFlowParameters().setUseReactiveLimits(false);
+        OpenLoadFlowParameters.create(secondary).setSecondaryVoltageControl(true);
+        Supplier<Network> ieee14 = () -> {
+            Network n = IeeeCdfNetworkFactory.create14();
+            n.getGenerator("B8-G").newMinMaxReactiveLimits().setMinQ(-6).setMaxQ(200).add();
+            n.newExtension(SecondaryVoltageControlAdder.class)
+                    .newControlZone()
+                    .withName("z1")
+                    .newPilotPoint().withTargetV(13).withBusbarSectionsOrBusesIds(List.of("B10")).add()
+                    .newControlUnit().withId("B6-G").add()
+                    .newControlUnit().withId("B8-G").add()
+                    .add()
+                    .add();
+            return n;
+        };
+        network = assertSameLoadFlow(ieee14, secondary);
+        // the pilot point reaches its target through the generator voltage targets
+        assertEquals(13, network.getBusBreakerView().getBus("B10").getV(), 1e-3);
     }
 
     // ---- security analysis

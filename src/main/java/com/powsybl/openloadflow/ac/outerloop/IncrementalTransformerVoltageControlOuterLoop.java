@@ -22,6 +22,7 @@ import com.powsybl.openloadflow.lf.outerloop.OuterLoopResult;
 import com.powsybl.openloadflow.lf.outerloop.OuterLoopStatus;
 import com.powsybl.openloadflow.lf.util.LfReports;
 import com.powsybl.openloadflow.network.*;
+import com.powsybl.openloadflow.util.BufferedDenseMatrix;
 import org.apache.commons.lang3.Range;
 import org.apache.commons.lang3.mutable.MutableBoolean;
 import org.apache.commons.lang3.mutable.MutableDouble;
@@ -108,7 +109,7 @@ public class IncrementalTransformerVoltageControlOuterLoop extends AbstractTrans
             int nRows = equationSystem.getIndex().getColumnCount();
             int nColumns = controllerBranches.size();
 
-            DenseMatrix rhs = new DenseMatrix(nRows, nColumns);
+            DenseMatrix rhs = new BufferedDenseMatrix(nRows, nColumns);
             for (LfBranch controllerBranch : controllerBranches) {
                 equationSystem.getEquation(controllerBranch.getNum(), AcEquationType.BRANCH_TARGET_RHO1)
                         .ifPresent(equation -> rhs.set(equation.getColumn(), controllerBranchIndex[controllerBranch.getNum()], 1d));

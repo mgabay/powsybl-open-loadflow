@@ -33,6 +33,7 @@ import com.powsybl.openloadflow.network.TapPositionChange;
 import com.powsybl.openloadflow.network.action.AbstractLfBranchAction;
 import com.powsybl.openloadflow.network.action.AbstractLfTapChangerAction;
 import com.powsybl.openloadflow.network.action.LfAction;
+import com.powsybl.openloadflow.util.BufferedDenseMatrix;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -140,7 +141,7 @@ public interface ComputedElement {
             throw new PowsyblException("Too many elements " + columnCount
                     + ", maximum is " + maxElements + " for a system with " + equationCount + " equations");
         }
-        DenseMatrix rhs = new DenseMatrix(equationCount, columnCount);
+        DenseMatrix rhs = new BufferedDenseMatrix(equationCount, columnCount);
         fillRhs(equationSystem, elements, rhs);
         return rhs;
     }

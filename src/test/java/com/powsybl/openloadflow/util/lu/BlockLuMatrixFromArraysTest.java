@@ -296,8 +296,8 @@ class BlockLuMatrixFromArraysTest {
 
     /**
      * {@code update(false)} of a matrix without reference factorization uses fresh scale factors: its result does not
-     * depend on a factorization of the same matrix before it with very different values (decision 16 of the solver
-     * design: a contingency does not depend on the previous ones).
+     * depend on a factorization of the same matrix before it with very different values (a contingency does not
+     * depend on the previous ones).
      */
     @Test
     void testUpdateWithoutReferenceDoesNotDependOnPreviousFactorizations() {

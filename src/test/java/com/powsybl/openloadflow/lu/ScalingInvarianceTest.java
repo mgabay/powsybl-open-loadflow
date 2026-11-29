@@ -14,11 +14,11 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Verdict and accuracy under exact power-of-2 row and column scaling (requirements R44.5 and R46) within the
+ * Verdict and accuracy under exact power-of-2 row and column scaling within the
  * documented range of entry scale factors, 1e-8 to 1e8, on a matrix that is not fully indecomposable (upper block
  * triangular pattern), the case where the equilibration of the condition estimate cannot undo the scaling. Beyond that
  * range the verdict may change: with row and column exponents from -40 to 41, this matrix gets a condition estimate of
- * 2e14 and is reported singular (found by the adversarial review of phase 1; documented in the package).
+ * 2e14 and is reported singular (found by an adversarial review; documented in the package).
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */

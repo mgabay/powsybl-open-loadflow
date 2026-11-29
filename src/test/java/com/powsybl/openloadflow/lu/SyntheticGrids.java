@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * Small synthetic power-flow matrices for robustness tests (requirement R44.5): AC Newton-Raphson Jacobians in
+ * Small synthetic power-flow matrices for robustness tests: AC Newton-Raphson Jacobians in
  * polar coordinates with analytic derivatives, and DC (B') matrices, on random meshed grids.
  * <p>
  * The angle reference row of the slack bus can be replaced by {@code theta_ref - (1 - delta) theta_k = target}: since

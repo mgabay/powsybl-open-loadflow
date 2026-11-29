@@ -8,7 +8,7 @@
 package com.powsybl.openloadflow.lu;
 
 /**
- * Accuracy oracle for the tests (requirement R40): residuals in double-double arithmetic, componentwise backward error
+ * Accuracy oracle for the tests: residuals in double-double arithmetic, componentwise backward error
  * with the Arioli-Demmel-Duff safeguard, and an independent dense reference (Gaussian elimination with partial
  * pivoting, refined with double-double residuals) for forward errors and componentwise condition numbers.
  *

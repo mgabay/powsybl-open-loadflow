@@ -51,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class AcSensitivitySelectedSolvesTest {
 
-    /** Sensitivity values and function references, relative (requirement R57: 1e-10 relative, absolute floor 1e-12). */
+    /** Sensitivity values and function references, relative (1e-10 relative, absolute floor 1e-12). */
     private static final double TOLERANCE = 1e-10;
 
     private static final double ABSOLUTE_FLOOR = 1e-12;

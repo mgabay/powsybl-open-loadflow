@@ -20,9 +20,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * A matrix decomposed with a regular diagonal (diagonal pairing) whose diagonal values then become exactly zero,
  * the off-diagonal entries forming a cyclic permutation (condition number 1): {@code update} factorizes it, as the
- * sparse (KLU) and dense decompositions of powsybl-core do (requirements R3, R46, R53). With 41 unknowns or more the
- * cascade of perturbed pivots overflows, and the solver's threshold-pivoting fallback decides (decision D57). Found by
- * the adversarial review of phase 1.
+ * sparse (KLU) and dense decompositions of powsybl-core do. With 41 unknowns or more the
+ * cascade of perturbed pivots overflows, and the solver's threshold-pivoting fallback decides. Found by
+ * an adversarial review.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */

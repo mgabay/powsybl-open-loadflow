@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests of the block LU solver matrix of {@link JacobianSolverLayout}: built at once from arrays with the blocks of the
- * model (decision D51 of the block LU solver design), it is the same matrix as built entry by entry, and each AC bus is
+ * model, it is the same matrix as built entry by entry, and each AC bus is
  * one 2x2 block whatever its equations, so that the solver runs its 2x2 kernel without padding, also on networks with
  * voltage controlled (PV) buses.
  *

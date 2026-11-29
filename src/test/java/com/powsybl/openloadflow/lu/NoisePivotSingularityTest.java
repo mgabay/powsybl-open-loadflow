@@ -12,8 +12,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Exactly singular matrices whose zero pivot is rounding noise amplified by the growth of the elimination
- * (requirements R15 and R46). The matrices are exactly singular in double precision: integer matrices whose last row
+ * Exactly singular matrices whose zero pivot is rounding noise amplified by the growth of the elimination.
+ * The matrices are exactly singular in double precision: integer matrices whose last row
  * is an integer combination of two other rows (values below 2^53), and the DC matrix of a meshed network with a lost
  * angle reference and susceptances spanning 8 to 9 decades (values on a 2^-30 grid, rows summing exactly to zero).
  * <p>
@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * arithmetic, comes out as noise of relative size {@code eps x growth}: above the absolute perturbation and singular
  * pivot thresholds, or perturbed but with a correction and a static condition estimate (1.2e10) as inaccurate as the
  * factors. The singularity check runs whenever refinement is armed (here by the growth), the fallback decides when
- * the static solves cannot be refined, and the capacitance of the correction is compared with its rounding noise
- * (decision D57). Found by the adversarial review of phase 1 (326 of 2000 random exactly singular integer matrices
+ * the static solves cannot be refined, and the capacitance of the correction is compared with its rounding noise.
+ * Found by an adversarial review (326 of 2000 random exactly singular integer matrices
  * of this shape were reported regular with the diagonal pairing).
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}

@@ -351,9 +351,9 @@ class AsymmetricalPairingTest {
     }
 
     /**
-     * With the block LU solver: each bus is three 2x2 blocks (one per sequence, decision D7 of the solver design), with
+     * With the block LU solver: each bus is three 2x2 blocks (one per sequence), with
      * the 2x2 kernel and no padding; residual of each Newton solve, and the same iterations and states as with the
-     * dense LU, whatever the sequence angles of the unbalanced cases (requirement R56).
+     * dense LU, whatever the sequence angles of the unbalanced cases.
      */
     @ParameterizedTest(name = "{0}")
     @MethodSource("sweep")

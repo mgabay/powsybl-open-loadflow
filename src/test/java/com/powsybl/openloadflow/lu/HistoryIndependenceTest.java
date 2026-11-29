@@ -14,8 +14,8 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Dependence of a factorization on the values factorized before it on the same object (adversarial review of phase 1,
- * decision 16 of the design). {@link LuFactorization#factorize} reuses the scale factors of the previous factorization,
+ * Dependence of a factorization on the values factorized before it on the same object (found by an adversarial
+ * review). {@link LuFactorization#factorize} reuses the scale factors of the previous factorization,
  * which steer the pivot choice inside the 2x2 blocks: the factors of given values are not always bitwise those of a new
  * factorization of these values. What is guaranteed, and tested here:
  * <ul>
@@ -157,7 +157,7 @@ class HistoryIndependenceTest {
             try (LuFactorization f = analysis.newFactorization()) {
                 f.factorize(analysis.entryMap(), mA.values());
                 f.factorize(analysis.entryMap(), mB.values());
-                // the accuracy target of non-stressed matrices (requirement R41)
+                // the accuracy target of non-stressed matrices
                 assertTrue(Accuracy.backwardError(b, solve(f, rhs), rhs, false) <= 1e-13, "trial " + trial);
                 f.factorize(analysis.entryMap(), mA.values());
                 assertThrows(SingularMatrixException.class, () -> f.factorize(analysis.entryMap(), mSingular.values()), "trial " + trial);

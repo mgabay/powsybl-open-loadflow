@@ -45,7 +45,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Whole analyses with the block LU solver and Jacobian structure preservation, where buses switch between voltage
  * control and reactive power balance (reactive limits of IEEE 118, also during contingencies, some of them losing a
  * bus): every structure is solved with the symbolic analysis of the first one (the reactive power balance of a bus
- * takes the column of its voltage target and conversely, C3), with the results of the dense LU.
+ * takes the column of its voltage target and conversely), with the results of the dense LU.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -112,8 +112,8 @@ class BlockLuSlotAliasingAnalysesTest {
      * Shared remote voltage control of bus b4 by three generators (step-up transformers), one of them reaching its
      * reactive limit: the reactive power balance of its bus takes the column of its reactive power distribution, no
      * new analysis. When the generator reaching its limit is the first controller, the one whose voltage the
-     * controlled bus is paired with, the remote control pairing changes: a new analysis (power-systems spec of C3,
-     * cause SLOT_CONFLICT or EQUATION_ADDED), and the same results anyway.
+     * controlled bus is paired with, the remote control pairing changes: a new analysis (cause
+     * SLOT_CONFLICT or EQUATION_ADDED), and the same results anyway.
      */
     @Test
     void testRemoteVoltageControlWithControllerAtLimit() {
@@ -195,7 +195,7 @@ class BlockLuSlotAliasingAnalysesTest {
     }
 
     /**
-     * Requirement R17: the results of each contingency depend neither on the order of the contingencies nor on the
+     * The results of each contingency depend neither on the order of the contingencies nor on the
      * thread count (bitwise), with structures mapped with equations taking the place of others.
      */
     @Test

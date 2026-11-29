@@ -90,17 +90,19 @@ class LuFactorizationTest {
 
     @Test
     void wideScalingIsAccurateOrFlagged() {
-        // observed with this seed: 100 of 300 factorizations armed (worst unrefined berr 0.98 among them), 2.5e-16 elsewhere
+        // observed with this seed: 100 of 300 factorizations armed (before the perturbation correction, their worst
+        // unrefined berr was 0.98)
         double[] armed = wideScalingSafetyNet(SCALAR, RandomSystems.Params.DEFAULT.withItemSize(1), 1130L, 300);
         assertTrue(armed[0] > 0 && armed[0] < 150, "armed " + armed[0]);
-        assertTrue(armed[1] > 1e-12, "the armed cases include some that need the perturbation correction");
+        // the perturbation correction makes even the unrefined solves of the armed factorizations accurate
+        assertTrue(armed[1] <= 1e-12, "worst unrefined berr of the armed factorizations " + armed[1]);
     }
 
     /**
      * Row and column scale factors over 16 orders of magnitude: one-pass equilibration can make good pivots look
      * tiny, and the kernel then perturbs them. Safety net (D21): every unrefined solve either meets R41 or comes from
-     * a factorization that armed refinement (the perturbation itself is corrected in a later step). Returns the number
-     * of armed factorizations and the worst unrefined backward error among them.
+     * a factorization that armed refinement. Returns the number of armed factorizations and the worst unrefined
+     * backward error among them.
      */
     static double[] wideScalingSafetyNet(LuOptions options, RandomSystems.Params params, long seed, int trials) {
         Random random = new Random(seed);

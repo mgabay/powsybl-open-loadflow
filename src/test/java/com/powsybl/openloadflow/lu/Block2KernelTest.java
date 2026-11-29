@@ -43,10 +43,12 @@ class Block2KernelTest {
 
     @Test
     void wideScalingIsAccurateOrFlagged() {
-        // observed with this seed: 93 of 300 factorizations armed (worst unrefined berr 0.95 among them)
+        // observed with this seed: 93 of 300 factorizations armed (before the perturbation correction, their worst
+        // unrefined berr was 0.95)
         double[] armed = LuFactorizationTest.wideScalingSafetyNet(BLOCK, RandomSystems.Params.DEFAULT, 1131L, 300);
         assertTrue(armed[0] > 0 && armed[0] < 150, "armed " + armed[0]);
-        assertTrue(armed[1] > 1e-12, "the armed cases include some that need the perturbation correction");
+        // the perturbation correction makes even the unrefined solves of the armed factorizations accurate
+        assertTrue(armed[1] <= 1e-12, "worst unrefined berr of the armed factorizations " + armed[1]);
     }
 
     @Test

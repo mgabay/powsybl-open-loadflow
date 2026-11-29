@@ -19,6 +19,8 @@ package com.powsybl.openloadflow.lu;
  * @param inBlockSwaps number of 2x2 diagonal blocks whose pivot rows were swapped
  * @param perturbedPivots number of pivots replaced by the perturbation threshold
  * @param refinementArmed whether solves with this factorization are refined
+ * @param conditionEstimate estimate of the 1-norm condition number of the scaled matrix when the singularity check
+ *                          ran (perturbed or tiny pivot), NaN otherwise
  * @param nanos duration of the factorization in nanoseconds, scaling pass included
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -28,5 +30,6 @@ public record FactorizationReport(double minScaledPivot,
                                   int inBlockSwaps,
                                   int perturbedPivots,
                                   boolean refinementArmed,
+                                  double conditionEstimate,
                                   long nanos) {
 }

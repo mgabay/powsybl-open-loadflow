@@ -1,0 +1,483 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow.lu;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Refinement, singularity verdict and condition estimate (requirements R40-R47, synthetic set R44.5).
+ *
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+class AccuracyControlTest {
+
+    private static final double R41 = 1e-12;
+
+    /** Solves op(A) x = b for a random b and returns the double-double backward error. */
+    private static double solveAndCheck(LuFactorization f, double[][] dense, Random random, boolean transposed) {
+        int n = dense.length;
+        double[] b = new double[n];
+        for (int i = 0; i < n; i++) {
+            b[i] = random.nextGaussian();
+        }
+        double[] x = b.clone();
+        if (transposed) {
+            f.solveTransposed(x);
+        } else {
+            f.solve(x);
+        }
+        return Accuracy.backwardError(dense, x, b, transposed);
+    }
+
+    private static boolean[] randomPv(Random random, int buses) {
+        boolean[] pv = new boolean[buses];
+        for (int i = 1; i < buses; i++) {
+            pv[i] = random.nextDouble() < 0.3;
+        }
+        return pv;
+    }
+
+    @Test
+    void lostAngleReferenceIsSingular() {
+        // delta = 0: exactly singular in exact arithmetic, on AC (2x2 kernel and scalar kernel) and DC matrices,
+        // neighbor and far reference buses, many random grids: always reported singular (R46)
+        Random random = new Random(2026);
+        int cases = 0;
+        for (int trial = 0; trial < 40; trial++) {
+            int buses = 5 + random.nextInt(25);
+            SyntheticGrids.Grid grid = SyntheticGrids.randomGrid(random, buses, buses / 3);
+            int neighbor = trial % 2 == 0 ? 1 : buses / 2;
+            double[][] ac = SyntheticGrids.acJacobian(grid, random, 0, neighbor, randomPv(random, buses));
+            CscMatrix acm = SyntheticGrids.sparse(ac);
+            for (LuOptions options : new LuOptions[] {LuOptions.DEFAULT, LuFactorizationTest.SCALAR}) {
+                LuAnalysis a = LuAnalysis.analyze(acm.pattern(), SyntheticGrids.acBlocks(buses), options);
+                try (LuFactorization f = a.newFactorization()) {
+                    // verdict from the perturbation correction (singular capacitance) or from the condition estimate
+                    SingularMatrixException e = assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), acm.values()), "trial " + trial);
+                    assertTrue(e.getMessage().contains("condition number") || e.getMessage().contains("correction"), e.getMessage());
+                    assertThrows(IllegalStateException.class, () -> f.solve(new double[2 * buses]));
+                    assertEquals(1, f.counters().getFailedFactorizations());
+                    cases++;
+                }
+            }
+            double[][] dc = SyntheticGrids.dcMatrix(grid, 0, neighbor);
+            CscMatrix dcm = SyntheticGrids.sparse(dc);
+            LuAnalysis a = LuAnalysis.analyze(dcm.pattern(), BlockStructure.none(buses), LuOptions.DEFAULT);
+            try (LuFactorization f = a.newFactorization()) {
+                assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), dcm.values()), "DC trial " + trial);
+                cases++;
+            }
+        }
+        assertEquals(120, cases);
+    }
+
+    @Test
+    void regularGridsAreSolvedToR41() {
+        // delta = 1 (normal angle reference): regular, solved accurately without refinement
+        Random random = new Random(7);
+        for (int trial = 0; trial < 40; trial++) {
+            int buses = 5 + random.nextInt(25);
+            SyntheticGrids.Grid grid = SyntheticGrids.randomGrid(random, buses, buses / 3);
+            double[][] ac = SyntheticGrids.acJacobian(grid, random, 1, 1, randomPv(random, buses));
+            CscMatrix m = SyntheticGrids.sparse(ac);
+            LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(buses), LuOptions.DEFAULT);
+            assertEquals(2, a.kernelBlockSize());
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorize(a.entryMap(), m.values());
+                assertTrue(Double.isNaN(f.report().conditionEstimate()));
+                assertTrue(solveAndCheck(f, ac, random, true) <= 1e-14);
+                assertTrue(solveAndCheck(f, ac, random, false) <= 1e-14);
+            }
+        }
+    }
+
+    @Test
+    void nearlyLostReferenceVerdicts() {
+        // delta = 1e-12: condition numbers 1.5e13..1.6e14 (dense oracle) -> singular (tau_c = 1e12); delta = 1e-8:
+        // at most 1.4e10 -> regular, and the solves meet R41 (the tiny pivot is perturbed and corrected); AC and DC
+        Random random = new Random(11);
+        for (double delta : new double[] {1e-12, 1e-8}) {
+            for (int trial = 0; trial < 20; trial++) {
+                int buses = 5 + random.nextInt(20);
+                SyntheticGrids.Grid grid = SyntheticGrids.randomGrid(random, buses, buses / 3);
+                int neighbor = 1 + random.nextInt(buses - 1);
+                double[][] ac = SyntheticGrids.acJacobian(grid, random, delta, neighbor, randomPv(random, buses));
+                checkVerdict(SyntheticGrids.sparse(ac), ac, SyntheticGrids.acBlocks(buses), delta, random, "AC delta " + delta + " trial " + trial);
+                double[][] dc = SyntheticGrids.dcMatrix(grid, delta, neighbor);
+                checkVerdict(SyntheticGrids.sparse(dc), dc, BlockStructure.none(buses), delta, random, "DC delta " + delta + " trial " + trial);
+            }
+        }
+    }
+
+    private static void checkVerdict(CscMatrix m, double[][] dense, BlockStructure blocks, double delta, Random random, String context) {
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), blocks, LuOptions.DEFAULT);
+        try (LuFactorization f = a.newFactorization()) {
+            if (delta < 1e-10) {
+                assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), m.values()), context);
+            } else {
+                f.factorize(a.entryMap(), m.values());
+                // NaN when no pivot was tiny enough to run the check
+                assertFalse(f.report().conditionEstimate() >= 1e12, context);
+                assertTrue(solveAndCheck(f, dense, random, false) <= R41, context);
+                assertTrue(solveAndCheck(f, dense, random, true) <= R41, context);
+            }
+        }
+    }
+
+    /** AC Jacobian whose first eliminated block is made singular (or nearly), the matrix staying regular. */
+    private static double[][] badLeadingBlock(Random random, int buses, double relativeGap, LuAnalysis[] analysisOut) {
+        SyntheticGrids.Grid grid = SyntheticGrids.randomGrid(random, buses, buses / 3);
+        boolean[] pv = new boolean[buses]; // PQ buses only, so that every block is a full 2x2 block
+        double[][] ac = SyntheticGrids.acJacobian(grid, random, 1, 1, pv);
+        CscMatrix m = SyntheticGrids.sparse(ac);
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(buses), LuOptions.DEFAULT);
+        int c0 = a.columnOfSlot[0];
+        int bus = c0 / 2;
+        if (bus == 0) {
+            return null; // slack block (identity-like) first: not representative
+        }
+        int p = 2 * bus;
+        // a22 := a21 a12 / a11 (1 + gap): the block's determinant becomes 0 (or relatively tiny)
+        ac[p + 1][p + 1] = ac[p + 1][p] * ac[p][p + 1] / ac[p][p] * (1 + relativeGap);
+        analysisOut[0] = a;
+        return ac;
+    }
+
+    @Test
+    void badStaticPivotIsRegularAndRefined() {
+        // static pivoting breaks down on an exactly singular leading block of a regular matrix: the pivot is perturbed,
+        // the condition estimate says regular, and refinement restores R41 (R46, R47)
+        Random random = new Random(3);
+        int tested = 0;
+        for (int trial = 0; trial < 60 && tested < 20; trial++) {
+            LuAnalysis[] a = new LuAnalysis[1];
+            double[][] ac = badLeadingBlock(random, 8 + random.nextInt(20), 0, a);
+            if (ac == null) {
+                continue;
+            }
+            CscMatrix m = SyntheticGrids.sparse(ac);
+            LuAnalysis analysis = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(ac.length / 2), LuOptions.DEFAULT);
+            try (LuFactorization f = analysis.newFactorization()) {
+                f.factorize(analysis.entryMap(), m.values());
+                FactorizationReport r = f.report();
+                assertTrue(r.perturbedPivots() >= 1, "trial " + trial);
+                assertTrue(r.refinementArmed());
+                assertTrue(r.conditionEstimate() > 1 && r.conditionEstimate() < 1e12, "cond " + r.conditionEstimate());
+                assertTrue(solveAndCheck(f, ac, random, true) <= R41, "trial " + trial);
+                assertTrue(f.lastRefinementSteps() >= 1);
+                assertTrue(f.lastBackwardError() <= R41);
+                assertTrue(solveAndCheck(f, ac, random, false) <= R41, "trial " + trial);
+                assertEquals(1, f.counters().getConditionEstimates());
+                assertEquals(0, f.counters().getRefinementFailures());
+                tested++;
+            }
+        }
+        assertEquals(20, tested);
+    }
+
+    @Test
+    void nearSingularBlockIsRefined() {
+        Random random = new Random(5);
+        int tested = 0;
+        for (int trial = 0; trial < 60 && tested < 10; trial++) {
+            LuAnalysis[] a = new LuAnalysis[1];
+            double[][] ac = badLeadingBlock(random, 8 + random.nextInt(20), 1e-10, a);
+            if (ac == null) {
+                continue;
+            }
+            CscMatrix m = SyntheticGrids.sparse(ac);
+            LuAnalysis analysis = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(ac.length / 2), LuOptions.DEFAULT);
+            try (LuFactorization f = analysis.newFactorization()) {
+                f.factorize(analysis.entryMap(), m.values());
+                assertTrue(f.report().refinementArmed());
+                assertTrue(solveAndCheck(f, ac, random, true) <= R41);
+                assertTrue(solveAndCheck(f, ac, random, false) <= R41);
+                tested++;
+            }
+        }
+        assertEquals(10, tested);
+    }
+
+    @Test
+    void refinementStopRulesAndPolicies() {
+        Random random = new Random(13);
+        LuAnalysis[] holder = new LuAnalysis[1];
+        double[][] ac = null;
+        while (ac == null) {
+            ac = badLeadingBlock(random, 15, 0, holder);
+        }
+        CscMatrix m = SyntheticGrids.sparse(ac);
+        BlockStructure blocks = SyntheticGrids.acBlocks(15);
+        // budget: a single step allowed
+        LuAnalysis oneStep = LuAnalysis.analyze(m.pattern(), blocks, LuOptions.builder().refinementMaxStepsPerturbed(1).build());
+        try (LuFactorization f = oneStep.newFactorization()) {
+            f.factorize(oneStep.entryMap(), m.values());
+            solveAndCheck(f, ac, random, false);
+            assertEquals(1, f.lastRefinementSteps());
+        }
+        // NONE: never refined even when armed
+        LuAnalysis none = LuAnalysis.analyze(m.pattern(), blocks, LuOptions.builder().accuracyPolicy(LuOptions.AccuracyPolicy.NONE).build());
+        try (LuFactorization f = none.newFactorization()) {
+            f.factorize(none.entryMap(), m.values());
+            assertTrue(f.report().refinementArmed());
+            double berr = solveAndCheck(f, ac, random, false);
+            assertTrue(Double.isNaN(f.lastBackwardError()));
+            assertEquals(0, f.lastRefinementSteps());
+            assertTrue(berr > R41, "unrefined backward error " + berr); // the perturbation shows without refinement
+        }
+        // STRICT: every solve checked, even on a regular matrix that needs no step; the target is reached
+        double[][] regular = SyntheticGrids.acJacobian(SyntheticGrids.randomGrid(random, 15, 5), random, 1, 1, new boolean[15]);
+        CscMatrix rm = SyntheticGrids.sparse(regular);
+        LuAnalysis strict = LuAnalysis.analyze(rm.pattern(), blocks, LuOptions.builder().accuracyPolicy(LuOptions.AccuracyPolicy.STRICT).build());
+        try (LuFactorization f = strict.newFactorization()) {
+            f.factorize(strict.entryMap(), rm.values());
+            assertFalse(f.report().refinementArmed());
+            double berr = solveAndCheck(f, regular, random, true);
+            assertTrue(f.lastBackwardError() <= LuFactorization.REFINEMENT_TARGET, "berr " + f.lastBackwardError());
+            assertTrue(berr <= 1e-15);
+            assertEquals(1, f.counters().getRefinedSolves());
+            // the caller may change its values after the factorization: refinement uses the factorized values
+            rm.values()[0] = 1e6;
+            solveAndCheck(f, regular, random, false);
+            assertTrue(f.lastBackwardError() <= LuFactorization.REFINEMENT_TARGET);
+        }
+    }
+
+    @Test
+    void badlyScaledAndNonDominantDifferential() {
+        // row and column scale factors over 16 orders of magnitude: one-pass equilibration can make good pivots look
+        // tiny; they are perturbed and the perturbation is corrected exactly (R41, R42, both kernels)
+        Random random = new Random(37);
+        int perturbed = 0;
+        for (int trial = 0; trial < 300; trial++) {
+            LuOptions options = trial % 2 == 0 ? LuOptions.DEFAULT : LuFactorizationTest.SCALAR;
+            RandomSystems.Params params = RandomSystems.Params.DEFAULT.withMaxItems(1 + random.nextInt(30));
+            if (options == LuFactorizationTest.SCALAR) {
+                params = params.withItemSize(1);
+            }
+            RandomSystems.Case c = RandomSystems.generate(random, params);
+            LuFactorizationTest.Outcome o = LuFactorizationTest.check(c, options, random, R41, "trial " + trial + " " + c.description());
+            perturbed += o.perturbed() ? 1 : 0;
+        }
+        assertTrue(perturbed > 5, "perturbed cases " + perturbed);
+        // non-dominant systems (larger couplings, no dominance inside items), kept when their static pivots are
+        // moderate (smallest scaled pivot above 1e-6): the static path without dominance
+        int tested = 0;
+        int smallPivot = 0;
+        int singular = 0;
+        for (int trial = 0; trial < 400 && tested < 150; trial++) {
+            RandomSystems.Case c = RandomSystems.generate(random, RandomSystems.Params.DEFAULT.nonDominant().withScale(2).withMaxItems(1 + random.nextInt(25)));
+            LuAnalysis a = LuAnalysis.analyze(c.matrix().pattern(), c.blocks(), LuOptions.DEFAULT);
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorize(a.entryMap(), c.matrix().values());
+                if (f.report().minScaledPivot() < 1e-6) {
+                    smallPivot++;
+                    continue;
+                }
+            } catch (SingularMatrixException e) {
+                // a singular verdict must be right: the dense condition number of the equilibrated matrix is huge
+                double[][] d = equilibrate(c.matrix().toDense());
+                double cond = norm1(d) * norm1(inverse(d));
+                assertTrue(cond > 1e11, "trial " + trial + " reported singular with dense condition number " + cond);
+                singular++;
+                continue;
+            }
+            LuFactorizationTest.check(c, LuOptions.DEFAULT, random, R41, "non-dominant trial " + trial + " " + c.description());
+            tested++;
+        }
+        assertEquals(150, tested, "skipped: " + smallPivot + " small pivots, " + singular + " singular");
+        assertTrue(smallPivot + singular < 100, "skipped: " + smallPivot + " small pivots, " + singular + " singular");
+    }
+
+    @Test
+    void tinyStaticPivotsAreCorrected() {
+        // the first eliminated block made nearly singular (relative gap 1e-12): its pivot is perturbed, the matrix is
+        // regular, and the corrected solves meet R41 without needing refinement steps
+        Random random = new Random(41);
+        int tested = 0;
+        for (int trial = 0; trial < 60 && tested < 10; trial++) {
+            LuAnalysis[] holder = new LuAnalysis[1];
+            double[][] ac = badLeadingBlock(random, 8 + random.nextInt(20), 1e-12, holder);
+            if (ac == null) {
+                continue;
+            }
+            CscMatrix m = SyntheticGrids.sparse(ac);
+            LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(ac.length / 2), LuOptions.DEFAULT);
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorize(a.entryMap(), m.values());
+                assertEquals(1, f.report().perturbedPivots());
+                assertTrue(solveAndCheck(f, ac, random, false) <= R41);
+                assertTrue(f.lastRefinementSteps() <= 1, "steps " + f.lastRefinementSteps());
+                assertTrue(solveAndCheck(f, ac, random, true) <= R41);
+                tested++;
+            }
+        }
+        assertEquals(10, tested);
+    }
+
+    @Test
+    void beyondTheRankCapRefinementIsLeft() {
+        // 9 independent exactly singular AC Jacobians (lost angle reference) on the diagonal: 9 perturbed pivots, above
+        // the correction's rank cap; the perturbed factors are then used as they are, the condition estimate sees the
+        // perturbed matrix (the limitation the correction removes), and the failing refinement is counted
+        Random random = new Random(17);
+        int buses = 12;
+        int copies = LowRankCorrection.MAX_RANK + 1;
+        int n = 2 * buses * copies;
+        double[][] big = new double[n][n];
+        for (int k = 0; k < copies; k++) {
+            double[][] ac = SyntheticGrids.acJacobian(SyntheticGrids.randomGrid(random, buses, 4), random, 0, 1, new boolean[buses]);
+            for (int i = 0; i < 2 * buses; i++) {
+                System.arraycopy(ac[i], 0, big[k * 2 * buses + i], k * 2 * buses, 2 * buses);
+            }
+        }
+        CscMatrix m = SyntheticGrids.sparse(big);
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(n / 2), LuOptions.builder().singularConditionThreshold(Double.MAX_VALUE).build());
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorize(a.entryMap(), m.values());
+            assertEquals(copies, f.report().perturbedPivots());
+            double[] b = new double[n];
+            for (int i = 0; i < n; i++) {
+                b[i] = 1 + i;
+            }
+            f.solveTransposed(b);
+            assertTrue(f.counters().getRefinedSolves() > 0);
+            assertTrue(f.counters().getRefinementFailures() > 0 || f.lastBackwardError() <= R41);
+        }
+    }
+
+    @Test
+    void conditionEstimateWithinFactorTenOfDense() {
+        Random random = new Random(19);
+        for (int trial = 0; trial < 100; trial++) {
+            RandomSystems.Case c = RandomSystems.generate(random, RandomSystems.Params.DEFAULT.withMaxItems(1 + random.nextInt(15)));
+            // duplicates merged into their first entry, so that the solver's scaling sees the dense values
+            double[][] dense = c.matrix().toDense();
+            CscMatrix m = rebuild(c.matrix(), dense);
+            // the solver estimates the condition number of R A C, its iterated 1-norm equilibration of A
+            double[][] d = equilibrate(dense);
+            LuAnalysis a = LuAnalysis.analyze(m.pattern(), c.blocks(), LuOptions.DEFAULT);
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorize(a.entryMap(), m.values());
+                double estimate = f.conditionEstimate(m.values());
+                double exact = norm1(d) * norm1(inverse(d));
+                // a lower bound, up to the test-side replication of the equilibration (the stopping test may end one
+                // pass apart with another summation order) and the rounding of the solves
+                assertTrue(estimate <= exact * (1 + 1e-3) && estimate >= exact / 10, "trial " + trial + " estimate " + estimate + " exact " + exact);
+            }
+        }
+    }
+
+    @Test
+    void publicBackwardErrorMatchesOracle() {
+        Random random = new Random(23);
+        RandomSystems.Case c = RandomSystems.generate(random, RandomSystems.Params.DEFAULT.withMaxItems(20));
+        CscMatrix m = c.matrix();
+        int n = m.size();
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), c.blocks(), LuOptions.DEFAULT);
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorize(a.entryMap(), m.values());
+            double[] b = new double[n];
+            for (int i = 0; i < n; i++) {
+                b[i] = random.nextGaussian();
+            }
+            double[] x = b.clone();
+            for (int i = 0; i < n; i++) {
+                x[i] *= 1 + 1e-9 * random.nextGaussian(); // a perturbed "solution" with a sizable backward error
+            }
+            for (boolean transposed : new boolean[] {false, true}) {
+                double expected = Accuracy.backwardError(m.toDense(), x, b, transposed);
+                // duplicates enter |A| one by one in the solver: at most a slightly smaller ratio; rounding of the
+                // double residual: about 1e-16 absolute
+                double actual = f.backwardError(m.values(), x, b, transposed);
+                assertEquals(expected, actual, 1e-3 * expected + 1e-15);
+            }
+            assertThrows(IllegalArgumentException.class, () -> f.backwardError(new double[0], x, b, false));
+            assertThrows(IllegalArgumentException.class, () -> f.conditionEstimate(new double[0]));
+        }
+    }
+
+    /**
+     * Power-of-2 row then column max-norm equilibration, then iterated 1-norm equilibration (rows and columns divided
+     * by the square roots of their 1-norms) until all 1-norms are within 10% of 1 (the scaling of the solver's
+     * condition estimate).
+     */
+    private static double[][] equilibrate(double[][] d) {
+        int n = d.length;
+        double[][] e = LuFactorizationTest.equilibrate(d);
+        for (int iteration = 0; iteration < 50; iteration++) {
+            double[] rows = new double[n];
+            double[] cols = new double[n];
+            boolean converged = true;
+            for (int i = 0; i < n; i++) {
+                for (int j = 0; j < n; j++) {
+                    rows[i] += Math.abs(e[i][j]);
+                    cols[j] += Math.abs(e[i][j]);
+                }
+            }
+            for (int k = 0; k < n; k++) {
+                converged &= Math.abs(rows[k] - 1) <= 0.1 && Math.abs(cols[k] - 1) <= 0.1;
+            }
+            if (converged) {
+                break;
+            }
+            for (int i = 0; i < n; i++) {
+                for (int j = 0; j < n; j++) {
+                    e[i][j] /= Math.sqrt(rows[i]) * Math.sqrt(cols[j]);
+                }
+            }
+        }
+        return e;
+    }
+
+    /** Same pattern, values taken from a dense matrix (duplicates: first entry gets the value, others 0). */
+    private static CscMatrix rebuild(CscMatrix m, double[][] d) {
+        double[] values = new double[m.pattern().nonZeroCount()];
+        boolean[][] done = new boolean[d.length][d.length];
+        for (int j = 0; j < d.length; j++) {
+            for (int e = m.pattern().columnStart(j); e < m.pattern().columnStart(j + 1); e++) {
+                int i = m.pattern().rowIndex(e);
+                if (!done[i][j]) {
+                    values[e] = d[i][j];
+                    done[i][j] = true;
+                }
+            }
+        }
+        return new CscMatrix(m.pattern(), values);
+    }
+
+    private static double norm1(double[][] d) {
+        double max = 0;
+        for (int j = 0; j < d.length; j++) {
+            double s = 0;
+            for (double[] row : d) {
+                s += Math.abs(row[j]);
+            }
+            max = Math.max(max, s);
+        }
+        return max;
+    }
+
+    private static double[][] inverse(double[][] d) {
+        int n = d.length;
+        double[][] inv = new double[n][n];
+        for (int j = 0; j < n; j++) {
+            double[] e = new double[n];
+            e[j] = 1;
+            double[] col = Accuracy.reference(d, e, false);
+            for (int i = 0; i < n; i++) {
+                inv[i][j] = col[i];
+            }
+        }
+        return inv;
+    }
+}

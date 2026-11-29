@@ -23,6 +23,10 @@ public final class LuCounters {
     long solves;
     long transposedSolves;
     long solveNanos;
+    long conditionEstimates;
+    long refinedSolves;
+    long refinementSteps;
+    long refinementFailures;
 
     LuCounters() {
     }
@@ -62,7 +66,33 @@ public final class LuCounters {
         return transposedSolves;
     }
 
-    /** Returns the total duration of the solves, in nanoseconds. */
+    /** Returns the number of condition estimates (singularity checks and calls of {@link LuFactorization#conditionEstimate(double[])}). */
+    public long getConditionEstimates() {
+        return conditionEstimates;
+    }
+
+    /**
+     * Returns the number of solves whose backward error was checked, and refined when needed, including the internal
+     * solves of the condition estimates.
+     */
+    public long getRefinedSolves() {
+        return refinedSolves;
+    }
+
+    /** Returns the total number of refinement steps. */
+    public long getRefinementSteps() {
+        return refinementSteps;
+    }
+
+    /**
+     * Returns the number of checked solves whose backward error stayed above {@value LuFactorization#REFINEMENT_FAILURE}
+     * after refinement.
+     */
+    public long getRefinementFailures() {
+        return refinementFailures;
+    }
+
+    /** Returns the total duration of the solves, refinement included, in nanoseconds. */
     public long getSolveNanos() {
         return solveNanos;
     }

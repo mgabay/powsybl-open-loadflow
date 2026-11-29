@@ -37,6 +37,39 @@
  *     singular.</li>
  * </ol>
  *
+ * <h2>Accuracy policy</h2>
+ * Accuracy is measured by the componentwise backward error
+ * {@code berr = max_i |b - A x|_i / (|A| |x| + |b|)_i}, with the normwise denominator of Arioli, Demmel and Duff on
+ * rows where the componentwise one vanishes. The forward error is then bounded by about {@code condcw * berr}, with
+ * {@code condcw} the componentwise condition number of the system. Target: {@code berr <= 1e-12} on every solve
+ * returned, {@code <= 1e-13} on non-stressed matrices.
+ * <ul>
+ *     <li>The factorization computes, on the virtually scaled matrix, the smallest pivot, the largest entry of
+ *     {@code L} and the reciprocal pivot growth. Refinement is armed when an entry of {@code L} exceeds 1e3, the
+ *     growth indicator is below 1e-2 or a pivot was perturbed. These thresholds come from 480 real Open Load Flow
+ *     solves (RTE 1888 and 6515: load flows, security and sensitivity analyses, stressed and diverging Newton
+ *     iterates), where static pivoting reached {@code berr <= 6.3e-12} unrefined and {@code <= 3.5e-16} after one
+ *     refinement step: they arm refinement on 3.3% of the solves, including all those whose unrefined backward error
+ *     exceeds 1e-13; unarmed solves had {@code berr <= 2.7e-14}.</li>
+ *     <li>Refinement uses the original (unscaled) matrix and a residual in double precision, and stops when the
+ *     backward error reaches 4 machine epsilons, stops decreasing by a factor 2, or after 3 steps (10 when a pivot was
+ *     perturbed).</li>
+ *     <li>A pivot whose scaled magnitude is below 1.5e-8 (about the square root of the machine epsilon) is perturbed to
+ *     that magnitude (static pivoting, Li and Demmel), and the perturbation is corrected exactly in every solve by the
+ *     Sherman-Morrison-Woodbury formula (up to 8 perturbed pivots; beyond, refinement corrects what it can). Real data
+ *     never needed it (smallest scaled pivot 1.1e-5); synthetic matrices with badly scaled rows and columns or a
+ *     singular leading block do.</li>
+ *     <li>Singularity: when a pivot was perturbed or the smallest scaled pivot is below 1e-8, the matrix is reported
+ *     singular if the correction of the perturbations is singular, or if its 1-norm condition number, estimated
+ *     (Hager-Higham) with exact solves on the 1-norm equilibrated matrix, exceeds 1e12. On synthetic power-flow
+ *     matrices with a lost angle reference {@code theta_ref - (1 - delta) theta_k}, the estimate is above 1.6e16 for
+ *     {@code delta = 0}, in [1.5e13, 1.6e14] for 1e-12 and below 1.4e10 for 1e-8, against 15 to 800 for regular grids
+ *     and at most 3.5e7 for random regular matrices with scale factors over 16 orders of magnitude. The backward error
+ *     is never the criterion: singular systems are solved with tiny backward errors. A diverging Newton iterate that
+ *     crosses both thresholds is reported singular instead of iterating further.</li>
+ * </ul>
+ * All thresholds are {@link com.powsybl.openloadflow.lu.LuOptions options}.
+ *
  * <h2>Thread model</h2>
  * Patterns, block structures, options and analysis results are immutable and can be shared between threads.
  * Numeric factorizations are mutable and must be confined to one thread at a time. There is no mutable static state,

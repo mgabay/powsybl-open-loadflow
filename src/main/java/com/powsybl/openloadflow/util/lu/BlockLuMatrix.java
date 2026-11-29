@@ -7,7 +7,6 @@
  */
 package com.powsybl.openloadflow.util.lu;
 
-import com.powsybl.math.matrix.AbstractMatrix;
 import com.powsybl.math.matrix.DenseMatrix;
 import com.powsybl.math.matrix.DenseMatrixFactory;
 import com.powsybl.math.matrix.LUDecomposition;
@@ -41,12 +40,14 @@ import java.util.Objects;
  *     <li>no entry can be added after {@link #decomposeLU()} without making the decomposition invalid
  *     ({@link LUDecomposition#update(boolean)} then throws {@link MatrixException}).</li>
  * </ul>
- * Operations that Open Load Flow does not use on its Jacobians ({@link #times}, {@link #add(Matrix, double, double)})
- * go through a {@link SparseMatrix} conversion.
+ * It implements {@link Matrix} directly rather than extending the matrices of powsybl-core
+ * ({@code AbstractMatrix}), whose initialization loads the native library of the KLU solver: creating, filling,
+ * multiplying, adding, printing and decomposing it never load that library. Only the conversions to the other matrix
+ * implementations ({@link #toDense()}, {@link #toSparse()}, {@link #to}, {@link #copy}) create matrices that do.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
-public final class BlockLuMatrix extends AbstractMatrix {
+public final class BlockLuMatrix implements Matrix {
 
     private final int rowCount;
 
@@ -154,9 +155,20 @@ public final class BlockLuMatrix extends AbstractMatrix {
         return columnCount;
     }
 
-    @Override
+    /**
+     * Returns the number of entries added so far (duplicates included).
+     */
     public int getValueCount() {
         return valueCount;
+    }
+
+    private void checkBounds(int i, int j) {
+        if (i < 0 || i >= rowCount) {
+            throw new MatrixException("Row index out of bound [0, " + (rowCount - 1) + "]");
+        }
+        if (j < 0 || j >= columnCount) {
+            throw new MatrixException("Column index out of bound [0, " + (columnCount - 1) + "]");
+        }
     }
 
     LuOptions getOptions() {
@@ -303,14 +315,108 @@ public final class BlockLuMatrix extends AbstractMatrix {
         return new BlockLuDecomposition(this);
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Returns a block LU matrix (with the options of this one), column by column: the entries of column {@code j} of
+     * the product are the rows reached by the columns of this matrix that column {@code j} of {@code other} selects,
+     * in the order they are first reached.
+     *
+     * @throws MatrixException if the row count of {@code other} is not the column count of this matrix
+     */
     @Override
     public Matrix times(Matrix other, double scalar) {
-        return toSparse().times(Objects.requireNonNull(other).toSparse(), scalar).to(new BlockLuMatrixFactory(options));
+        Objects.requireNonNull(other);
+        if (other.getRowCount() != columnCount) {
+            throw new MatrixException("Matrix product of a " + rowCount + "x" + columnCount + " matrix by a "
+                    + other.getRowCount() + "x" + other.getColumnCount() + " matrix");
+        }
+        BlockLuMatrix result = new BlockLuMatrix(rowCount, other.getColumnCount(), valueCount, options);
+        ColumnAccumulator accumulator = new ColumnAccumulator(rowCount);
+        for (int j = 0; j < other.getColumnCount(); j++) {
+            // each entry (k, j) of other selects column k of this matrix
+            other.iterateNonZeroValueOfColumn(j, (k, ignoredColumn, value) -> {
+                for (int e = start(k); e < end(k); e++) {
+                    accumulator.add(rowIndices[e], scalar * value * values[e]);
+                }
+            });
+            accumulator.flushInto(result, j);
+        }
+        return result;
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Returns a block LU matrix (with the options of this one) whose column {@code j} has the rows of column {@code j}
+     * of this matrix, then those of {@code other} not in it, in the order they first appear.
+     *
+     * @throws MatrixException if the matrices do not have the same dimensions
+     */
+    @Override
+    public Matrix add(Matrix other, double alpha, double beta) {
+        Objects.requireNonNull(other);
+        if (other.getRowCount() != rowCount || other.getColumnCount() != columnCount) {
+            throw new MatrixException("Sum of a " + rowCount + "x" + columnCount + " matrix and a "
+                    + other.getRowCount() + "x" + other.getColumnCount() + " matrix");
+        }
+        BlockLuMatrix result = new BlockLuMatrix(rowCount, columnCount, valueCount, options);
+        ColumnAccumulator accumulator = new ColumnAccumulator(rowCount);
+        for (int j = 0; j < columnCount; j++) {
+            for (int e = start(j); e < end(j); e++) {
+                accumulator.add(rowIndices[e], alpha * values[e]);
+            }
+            other.iterateNonZeroValueOfColumn(j, (i, ignoredColumn, value) -> accumulator.add(i, beta * value));
+            accumulator.flushInto(result, j);
+        }
+        return result;
     }
 
     @Override
-    public Matrix add(Matrix other, double alpha, double beta) {
-        return toSparse().add(Objects.requireNonNull(other).toSparse(), alpha, beta).to(new BlockLuMatrixFactory(options));
+    public Matrix add(Matrix other) {
+        return add(other, 1d, 1d);
+    }
+
+    @Override
+    public Matrix times(Matrix other) {
+        return times(other, 1d);
+    }
+
+    /** Sums of the values of one column by row, in the order the rows are first added. */
+    private static final class ColumnAccumulator {
+
+        private final double[] sums;
+
+        private final boolean[] used;
+
+        private final int[] rows;
+
+        private int count;
+
+        private ColumnAccumulator(int rowCount) {
+            sums = new double[rowCount];
+            used = new boolean[rowCount];
+            rows = new int[rowCount];
+        }
+
+        private void add(int row, double value) {
+            if (!used[row]) {
+                used[row] = true;
+                rows[count++] = row;
+            }
+            sums[row] += value;
+        }
+
+        /** Appends the sums to column {@code j} of {@code matrix} and clears them. */
+        private void flushInto(BlockLuMatrix matrix, int j) {
+            for (int k = 0; k < count; k++) {
+                int row = rows[k];
+                matrix.set(row, j, sums[row]);
+                sums[row] = 0;
+                used[row] = false;
+            }
+            count = 0;
+        }
     }
 
     @Override
@@ -410,9 +516,42 @@ public final class BlockLuMatrix extends AbstractMatrix {
         return transposed;
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Prints the compressed sparse column arrays, one per line ({@code rowCount}, {@code columnCount},
+     * {@code columnStart}, {@code rowIndices}, {@code values}, as lists {@code [a, b]}), a layout similar to the one of
+     * {@link SparseMatrix} but not identical. The row and column names are not used.
+     */
     @Override
     public void print(PrintStream out, List<String> rowNames, List<String> columnNames, PrintConfig config) {
-        toSparse().print(out, rowNames, columnNames, config);
+        out.println("rowCount=" + rowCount);
+        out.println("columnCount=" + columnCount);
+        int[] starts = new int[columnCount + 1];
+        for (int j = 0; j <= columnCount; j++) {
+            starts[j] = j < columnCount ? start(j) : valueCount;
+        }
+        out.println("columnStart=" + Arrays.toString(starts));
+        out.println("rowIndices=" + Arrays.toString(Arrays.copyOf(rowIndices, valueCount)));
+        double[] printed = Arrays.copyOf(values, valueCount);
+        PrintConfig.getFormatter(config).ifPresentOrElse(
+            format -> out.println("values=" + Arrays.stream(printed).mapToObj(format::format).toList()),
+            () -> out.println("values=" + Arrays.toString(printed)));
+    }
+
+    @Override
+    public void print(PrintStream out) {
+        print(out, null, null, PrintConfig.load());
+    }
+
+    @Override
+    public void print(PrintStream out, List<String> rowNames, List<String> columnNames) {
+        print(out, rowNames, columnNames, PrintConfig.load());
+    }
+
+    @Override
+    public void print(PrintStream out, PrintConfig config) {
+        print(out, null, null, config);
     }
 
     @Override

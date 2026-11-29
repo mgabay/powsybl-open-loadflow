@@ -14,6 +14,7 @@ import com.powsybl.math.matrix.LUDecomposition;
 import com.powsybl.math.matrix.Matrix;
 import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.math.matrix.MatrixFactory;
+import com.powsybl.math.matrix.PrintConfig;
 import com.powsybl.math.matrix.SparseMatrix;
 import com.powsybl.math.matrix.SparseMatrixFactory;
 import org.junit.jupiter.api.Test;
@@ -513,9 +514,94 @@ class BlockLuMatrixTest {
         Matrix a = createA(matrixFactory);
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         a.print(new PrintStream(bos, true, StandardCharsets.UTF_8));
-        ByteArrayOutputStream expected = new ByteArrayOutputStream();
-        a.toSparse().print(new PrintStream(expected, true, StandardCharsets.UTF_8));
-        assertEquals(expected.toString(StandardCharsets.UTF_8), bos.toString(StandardCharsets.UTF_8));
-        assertTrue(bos.toString(StandardCharsets.UTF_8).contains("rowCount=3"));
+        String nl = System.lineSeparator();
+        assertEquals("rowCount=3" + nl + "columnCount=2" + nl + "columnStart=[0, 2, 3]" + nl + "rowIndices=[0, 2, 1]" + nl
+                + "values=[1.0, 2.0, 3.0]" + nl, bos.toString(StandardCharsets.UTF_8));
+        // with a number of decimal places, and row and column names (not used)
+        Matrix b = matrixFactory.create(1, 1, 1);
+        b.set(0, 0, 1.23456);
+        ByteArrayOutputStream formatted = new ByteArrayOutputStream();
+        b.print(new PrintStream(formatted, true, StandardCharsets.UTF_8), List.of("r0"), List.of("c0"), new PrintConfig(2));
+        assertTrue(formatted.toString(StandardCharsets.UTF_8).endsWith("values=[1.23]" + nl), formatted.toString(StandardCharsets.UTF_8));
+        ByteArrayOutputStream named = new ByteArrayOutputStream();
+        a.print(new PrintStream(named, true, StandardCharsets.UTF_8), List.of("r0", "r1", "r2"), List.of("c0", "c1"));
+        assertTrue(named.toString(StandardCharsets.UTF_8).startsWith("rowCount=3"));
+        ByteArrayOutputStream configured = new ByteArrayOutputStream();
+        a.print(new PrintStream(configured, true, StandardCharsets.UTF_8), new PrintConfig(null));
+        assertEquals(bos.toString(StandardCharsets.UTF_8), configured.toString(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Products and sums computed by the block LU matrix itself: duplicated entries summed, empty columns, operands of
+     * every matrix implementation, results equal to those of the dense matrices, dimension checks.
+     */
+    @Test
+    void testArithmeticWithDuplicatesAndOtherMatrices() {
+        // A = [1 2; 0 3] with the (0, 0) entry given in two parts
+        Matrix a = matrixFactory.create(2, 2, 4);
+        a.set(0, 0, 0.5);
+        a.set(0, 0, 0.5);
+        a.set(0, 1, 2);
+        a.set(1, 1, 3);
+        DenseMatrix b = new DenseMatrix(2, 3);
+        b.set(0, 0, 1);
+        b.set(1, 0, -1);
+        b.set(1, 2, 2);
+        DenseMatrix expected = a.toDense().times(b, 0.5).toDense();
+        Matrix product = a.times(b, 0.5);
+        assertInstanceOf(BlockLuMatrix.class, product);
+        assertEquals(2, product.getRowCount());
+        assertEquals(3, product.getColumnCount());
+        DenseMatrix denseProduct = product.toDense();
+        for (int i = 0; i < 2; i++) {
+            for (int j = 0; j < 3; j++) {
+                assertEquals(expected.get(i, j), denseProduct.get(i, j), EPSILON);
+            }
+        }
+        DenseMatrix c = new DenseMatrix(2, 2);
+        c.set(1, 0, 4);
+        c.set(0, 0, -1);
+        DenseMatrix sum = a.add(c, 2, 3).toDense();
+        assertEquals(2 * 1 - 3, sum.get(0, 0), EPSILON);
+        assertEquals(12, sum.get(1, 0), EPSILON);
+        assertEquals(4, sum.get(0, 1), EPSILON);
+        assertEquals(6, sum.get(1, 1), EPSILON);
+        assertInstanceOf(BlockLuMatrix.class, a.add(c, 2, 3));
+
+        // empty columns in the middle and at the end, operands of every implementation (block LU with duplicates)
+        // [1 0 2 0; 0 0 3 0] times and plus
+        Matrix e = matrixFactory.create(2, 4, 3);
+        e.set(0, 0, 1);
+        e.set(0, 2, 2);
+        e.set(1, 2, 3);
+        Matrix f = matrixFactory.create(4, 2, 4);
+        f.set(0, 0, 1);
+        f.set(2, 0, 0.5);
+        f.set(2, 0, 0.5);
+        f.set(2, 1, -1);
+        Matrix g = matrixFactory.create(2, 4, 2);
+        g.set(1, 1, 7);
+        g.set(1, 3, 8);
+        for (Matrix fOperand : List.of(f, f.toDense(), f.toSparse())) {
+            DenseMatrix ef = e.times(fOperand).toDense();
+            double[][] expectedEf = {{3, -2}, {3, -3}};
+            for (int i = 0; i < 2; i++) {
+                for (int j = 0; j < 2; j++) {
+                    assertEquals(expectedEf[i][j], ef.get(i, j), EPSILON, fOperand.getClass().getSimpleName());
+                }
+            }
+        }
+        for (Matrix gOperand : List.of(g, g.toDense(), g.toSparse())) {
+            DenseMatrix eg = e.add(gOperand).toDense();
+            double[][] expectedEg = {{1, 0, 2, 0}, {0, 7, 3, 8}};
+            for (int i = 0; i < 2; i++) {
+                for (int j = 0; j < 4; j++) {
+                    assertEquals(expectedEg[i][j], eg.get(i, j), EPSILON, gOperand.getClass().getSimpleName());
+                }
+            }
+        }
+        assertThrows(MatrixException.class, () -> a.times(new DenseMatrix(3, 1)));
+        assertThrows(MatrixException.class, () -> a.add(new DenseMatrix(2, 3)));
+        assertThrows(MatrixException.class, () -> a.add(new DenseMatrix(3, 2)));
     }
 }

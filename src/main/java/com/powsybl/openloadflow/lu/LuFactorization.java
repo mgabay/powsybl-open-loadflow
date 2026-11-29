@@ -1961,18 +1961,27 @@ public final class LuFactorization implements AutoCloseable {
             copyScalarsTo(x);
         }
 
-        /** Copies back the blocks of the given block columns (and their rows of {@code D U}, at the same positions). */
+        /**
+         * Copies back the blocks of the given block columns: their blocks of {@code L} and {@code D}, their column of
+         * {@code D U} (each block {@code U(k, j)} is stored in the row of {@code D U} of block {@code k}, a descendant
+         * that may not be given, at the position of {@code L(j, k)}), and their own row of {@code D U}.
+         */
         void copyBlocksTo(LuFactorization f, int[] blocks, int count) {
             Factors x = f.factors;
             int s = f.analysis.s;
             int ss = s * s;
-            int[] lColStart = f.analysis.symbolic.lColStart;
+            Symbolic sym = f.analysis.symbolic;
+            int[] lColStart = sym.lColStart;
             for (int t = 0; t < count; t++) {
                 int k = blocks[t];
                 int from = ss * lColStart[k];
                 int length = ss * (lColStart[k + 1] - lColStart[k]);
                 System.arraycopy(lx, from, x.lx, from, length);
                 System.arraycopy(ux, from, x.ux, from, length);
+                for (int q = sym.uColStart[k]; q < sym.uColStart[k + 1]; q++) {
+                    int position = ss * sym.uColPos[q];
+                    System.arraycopy(ux, position, x.ux, position, ss);
+                }
                 System.arraycopy(d, ss * k, x.d, ss * k, ss);
                 x.dPiv[k] = dPiv[k];
                 x.colMaxL[k] = colMaxL[k];

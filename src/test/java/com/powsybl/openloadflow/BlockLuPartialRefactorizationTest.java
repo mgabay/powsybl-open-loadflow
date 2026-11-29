@@ -133,6 +133,27 @@ class BlockLuPartialRefactorizationTest {
         }
     }
 
+    /**
+     * The loss of line L9-10 of IEEE 118 (and of bus 10) after the loss of line L23-24, a sequence that exposed stale
+     * factors left by the previous partial factorization: its results are bitwise those of that contingency alone (the
+     * blocks of U of the first path stored in the rows of the blocks below it are restored too).
+     */
+    @Test
+    void testConsecutivePartialFactorizations() {
+        Network network = IeeeCdfNetworkFactory.create118();
+        Contingency first = Contingency.branch("L23-24-1");
+        Contingency second = Contingency.branch("L9-10-1");
+        Map<String, BusResult> alone = busResults(runSecurityAnalysis(network, List.of(second), new CountingBlockLuMatrixFactory(), false, 1));
+        Map<String, BusResult> afterFirst = busResults(runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), List.of(first, second),
+                new CountingBlockLuMatrixFactory(), false, 1));
+        assertFalse(alone.isEmpty());
+        assertTrue(afterFirst.keySet().containsAll(alone.keySet()));
+        alone.forEach((key, bus) -> {
+            assertEquals(bus.getV(), afterFirst.get(key).getV(), 0, key);
+            assertEquals(bus.getAngle(), afterFirst.get(key).getAngle(), 0, key);
+        });
+    }
+
     private static SensitivityAnalysisResult runSensitivityAnalysis(Network network, MatrixFactory matrixFactory) {
         List<SensitivityFactor> factors = new ArrayList<>();
         for (Generator generator : network.getGeneratorStream().limit(10).toList()) {

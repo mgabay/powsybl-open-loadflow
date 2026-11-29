@@ -157,6 +157,23 @@ class BlockLuMatrixFromArraysTest {
         assertThrows(MatrixException.class, () -> ((StructuredLuDecomposition) closed).useMatrix(matrix));
     }
 
+    /**
+     * A given partial pairing that no perfect matching extends (column 0 paired with row 0, the only row of column 1),
+     * on a regular matrix: the matrix is paired from its values instead of being reported structurally singular.
+     */
+    @Test
+    void testGivenPairingThatCannotBeCompleted() {
+        // [1 1]
+        // [1 0]
+        BlockLuMatrix matrix = new BlockLuMatrixFactory().create(new int[] {0, 2, 3}, new int[] {0, 1, 0}, new double[] {1, 1, 1},
+                BlockStructure.of(new int[] {0, -1}, new int[] {0, 1}));
+        try (LUDecomposition lu = matrix.decomposeLU()) {
+            double[] b = {3, 2};
+            lu.solve(b);
+            assertArrayEquals(new double[] {2, 1}, b, 1e-15);
+        }
+    }
+
     @Test
     void testInvalidArrays() {
         BlockLuMatrixFactory factory = new BlockLuMatrixFactory();

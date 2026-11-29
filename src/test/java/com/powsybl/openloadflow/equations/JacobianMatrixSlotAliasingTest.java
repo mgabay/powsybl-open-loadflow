@@ -25,6 +25,10 @@ import com.powsybl.openloadflow.util.lu.CountingBlockLuMatrixFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -300,6 +304,85 @@ class JacobianMatrixSlotAliasingTest {
             j.useCurrentStructureAsReference();
             assertEquals(1, matrixFactory.sumCounters(LuCounters::getReferenceFactorizations));
         }
+    }
+
+    /**
+     * The mapped structures whose entries are in the pattern of the remapped matrix of the reference factorization are
+     * located in it directly: the same solutions, bitwise, as with the general path (entries recorded, sorted, then
+     * located). A structure with a derivative outside that pattern goes through the general path in both cases, and one
+     * whose equation in a slot has no pivot is rejected by both.
+     */
+    @Test
+    void testRemapInsideReferencePatternIsTheGeneralPathBitwise() {
+        List<double[]> direct = solveRemappedStructures(true);
+        setUp();
+        List<double[]> general = solveRemappedStructures(false);
+        assertEquals(direct.size(), general.size());
+        for (int k = 0; k < direct.size(); k++) {
+            assertArrayEquals(direct.get(k), general.get(k), "structure " + k); // doubles compared by their bits
+        }
+    }
+
+    private List<double[]> solveRemappedStructures(boolean remapInsideReferencePattern) {
+        var q0 = createInactive(0, AcEquationType.BUS_TARGET_Q, v0, 3, v1);
+        var distr0 = createInactive(0, AcEquationType.DISTR_Q, v0, 1, v2);
+        List<double[]> solutions = new ArrayList<>();
+        try (var j = new TestJacobianMatrix(equationSystem, new CountingBlockLuMatrixFactory())) {
+            j.setRemapInsideReferencePattern(remapInsideReferencePattern);
+            solutions.add(solve(j)); // the reference structure
+            vTarget0.setActive(false);
+            q0.setActive(true); // a matrix of its own (a derivative outside the reference matrix), then the reference
+            solutions.add(solve(j));
+            j.useCurrentStructureAsReference();
+            q2.setActive(false);
+            q1v2.setActive(false); // v2 lost: entries in the remapped matrix of the reference, with a unit pivot
+            solutions.add(solve(j));
+            assertNull(j.getLayoutMismatch());
+            q2.setActive(true);
+            q1v2.setActive(true);
+            solutions.add(solve(j));
+            equationSystem.getStateVector().set(new double[] {1.5, 0.5, 2});
+            j.onStateUpdate();
+            solutions.add(solve(j));
+            q0.setActive(false);
+            distr0.setActive(true); // in the slot of bus 0, a derivative with respect to v2 outside the remapped matrix
+            solutions.add(solve(j));
+            assertEquals(JacobianMatrix.LayoutMismatch.OUTSIDE_ANALYSIS, j.getLayoutMismatch());
+            distr0.setActive(false);
+            q0.setActive(true);
+            solutions.add(solve(j));
+            // in the slot of bus 0, entries in the remapped matrix but no derivative with respect to v0 (the pivot)
+            equationSystem.removeEquation(0, AcEquationType.DISTR_Q);
+            var distr0WithoutPivot = createInactive(0, AcEquationType.DISTR_Q, v1, 1, null);
+            q0.setActive(false);
+            distr0WithoutPivot.setActive(true);
+            solutions.add(solve(j));
+            assertEquals(JacobianMatrix.LayoutMismatch.OUTSIDE_ANALYSIS, j.getLayoutMismatch());
+            if (remapInsideReferencePattern) {
+                assertTrue(j.getRemapsInsideReferencePattern() > 0);
+            } else {
+                assertEquals(0, j.getRemapsInsideReferencePattern());
+            }
+        }
+        return solutions;
+    }
+
+    /** Solutions of both orientations for a fixed right-hand side, checked against a dense LU. */
+    private double[] solve(JacobianMatrix<AcVariableType, AcEquationType> j) {
+        assertSolves(j);
+        int n = equationSystem.getIndex().getColumnCount();
+        double[] x = new double[2 * n];
+        for (int i = 0; i < n; i++) {
+            x[i] = 1 + 0.25 * i;
+            x[n + i] = 2 - 0.5 * i;
+        }
+        double[] b = Arrays.copyOf(x, n);
+        double[] c = Arrays.copyOfRange(x, n, 2 * n);
+        j.solve(b);
+        j.solveTransposed(c);
+        System.arraycopy(b, 0, x, 0, n);
+        System.arraycopy(c, 0, x, n, n);
+        return x;
     }
 
     /**

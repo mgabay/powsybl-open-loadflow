@@ -185,6 +185,11 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     // factorization (StructuredLuDecomposition.factorizeReference)
     private RemappedMatrix referenceRemapped;
 
+    // whether the mapped structures whose entries are in the pattern of referenceRemapped are located in it directly
+    // (remapInsideReferenceRemapped; tests compare with the general path), and how many were
+    private boolean remapInsideReferencePattern = true;
+    private int remapsInsideReferencePattern;
+
     // a reference factorization to capture at the next update (structure invalid when it was asked for)
     private boolean referenceFactorizationPending;
 
@@ -953,6 +958,12 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 || referenceBlockLuMatrix.getBlockStructure() == null) {
             return LayoutMismatch.ELEMENT_OUTSIDE_REFERENCE;
         }
+        if (referenceRemapped != null && remapInsideReferencePattern) {
+            LayoutMismatch mismatch = remapInsideReferenceRemapped(size, columnMap, rowMap, aliasedColumns, deadColumns, deadRows, deadPairRows);
+            if (mismatch != LayoutMismatch.ELEMENT_OUTSIDE_REFERENCE) {
+                return mismatch;
+            }
+        }
         // physical (row, column, value) of each derivative, in emission order, then the unit pivots of the dead pairs
         PhysicalEntries recorder = new PhysicalEntries(size, lastEntryCount + deadColumns.length);
         for (SingleEquation<V, E> eq : equationSystem.getIndex().getSortedSingleEquationsToSolve()) {
@@ -1004,6 +1015,117 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         remapped = newRemapped;
         mapping = new LayoutMapping(size, columnMap, rowMap, deadColumns, deadRows, Arrays.copyOfRange(elementIndexes, derivativeCount, recorder.count));
         return null;
+    }
+
+    /**
+     * Same as {@link #remapOntoReferenceAnalysis} when every derivative and dead pivot is an entry of the remapped matrix
+     * of the reference factorization (the base state restored after a contingency, buses lost), the common case: each
+     * one is located directly in the pattern of that matrix, in a single pass, without recording and sorting the
+     * entries (which cost about half of the remapping). The matrix gets the same values bitwise: entries at the same
+     * position are summed in the same (emission) order.
+     *
+     * @return null if done, {@link LayoutMismatch#ELEMENT_OUTSIDE_REFERENCE} if an entry is outside that pattern
+     * (nothing changed then, except the derivative numbers that the equations cache, which the general path numbers
+     * again), otherwise why the structure is not mapped
+     */
+    private LayoutMismatch remapInsideReferenceRemapped(int size, int[] columnMap, int[] rowMap, int[] aliasedColumns, int[] deadColumns,
+                                                        int[] deadRows, int[] deadPairRows) {
+        ReferencePatternEntries entries = new ReferencePatternEntries(referenceRemapped.columnStart(), referenceRemapped.rows(),
+                lastEntryCount + deadColumns.length);
+        for (SingleEquation<V, E> eq : equationSystem.getIndex().getSortedSingleEquationsToSolve()) {
+            int physicalColumn = columnMap[eq.getColumn()];
+            eq.der((variable, value, matrixElementIndex) -> entries.add(rowMap[variable.getRow()], physicalColumn, value));
+        }
+        for (EquationArray<V, E> eqArray : equationSystem.getIndex().getSortedEquationArraysToSolve()) {
+            eqArray.der((column, row, value, matrixElementIndex) -> entries.add(rowMap[row], columnMap[column], value));
+        }
+        int derivativeCount = entries.count;
+        for (int k = 0; k < deadColumns.length; k++) {
+            entries.add(deadPairRows[k], deadColumns[k], 1);
+        }
+        if (entries.outside) {
+            return LayoutMismatch.ELEMENT_OUTSIDE_REFERENCE;
+        }
+        // as in the general path: a column taking a slot must have its pivot on the diagonal
+        for (int slot : aliasedColumns) {
+            if (!entries.hasEntry(slot, slot)) {
+                return LayoutMismatch.OUTSIDE_ANALYSIS;
+            }
+        }
+        int[] elementIndexes = Arrays.copyOf(entries.positions, entries.count);
+        RemappedMatrix newRemapped = new RemappedMatrix(referenceRemapped.matrix(), referenceRemapped.columnStart(), referenceRemapped.rows(),
+                elementIndexes);
+        Matrix m = newRemapped.matrix();
+        m.reset();
+        for (int k = 0; k < entries.count; k++) {
+            m.addAtIndex(elementIndexes[k], entries.values[k]);
+        }
+        if (!((StructuredLuDecomposition) referenceLu).useMatrix(m)) {
+            return LayoutMismatch.OUTSIDE_ANALYSIS;
+        }
+        useReferenceAsCurrent(null);
+        mapped = true;
+        remapped = newRemapped;
+        mapping = new LayoutMapping(size, columnMap, rowMap, deadColumns, deadRows, Arrays.copyOfRange(elementIndexes, derivativeCount, entries.count));
+        remapsInsideReferencePattern++;
+        return null;
+    }
+
+    /**
+     * Entries of a matrix (e.g. the derivatives of the equations) located, as they are added, in a given pattern
+     * (compressed sparse columns, rows sorted in each column), with their values in the order they are added.
+     */
+    private static final class ReferencePatternEntries {
+
+        private final int[] columnStart;
+
+        private final int[] rows;
+
+        private int[] positions;
+
+        private double[] values;
+
+        private int count;
+
+        private final boolean[] present;
+
+        private boolean outside;
+
+        private ReferencePatternEntries(int[] columnStart, int[] rows, int estimatedCount) {
+            this.columnStart = columnStart;
+            this.rows = rows;
+            int capacity = Math.max(estimatedCount, 16);
+            positions = new int[capacity];
+            values = new double[capacity];
+            present = new boolean[columnStart[columnStart.length - 1]];
+        }
+
+        /**
+         * @return the number of the entry (meaningless once an entry is outside the pattern)
+         */
+        private int add(int row, int column, double value) {
+            int position = Arrays.binarySearch(rows, columnStart[column], columnStart[column + 1], row);
+            if (position < 0) {
+                outside = true;
+                return -1;
+            }
+            if (count == positions.length) {
+                positions = Arrays.copyOf(positions, 2 * count);
+                values = Arrays.copyOf(values, 2 * count);
+            }
+            positions[count] = position;
+            values[count] = value;
+            present[position] = true;
+            return count++;
+        }
+
+        /**
+         * @return true if an entry has been added at (row, column)
+         */
+        private boolean hasEntry(int row, int column) {
+            int position = Arrays.binarySearch(rows, columnStart[column], columnStart[column + 1], row);
+            return position >= 0 && present[position];
+        }
     }
 
     /**
@@ -1830,5 +1952,21 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
      */
     LayoutMismatch getLayoutMismatch() {
         return layoutMismatch;
+    }
+
+    /**
+     * Tests: whether the mapped structures whose entries are in the pattern of the remapped matrix of the reference
+     * factorization are located in it directly (true by default) or go through the general path.
+     */
+    void setRemapInsideReferencePattern(boolean remapInsideReferencePattern) {
+        this.remapInsideReferencePattern = remapInsideReferencePattern;
+    }
+
+    /**
+     * @return the number of mapped structures located directly in the pattern of the remapped matrix of the reference
+     * factorization (tests)
+     */
+    int getRemapsInsideReferencePattern() {
+        return remapsInsideReferencePattern;
     }
 }

@@ -322,6 +322,116 @@ class PartialRefactorizationTest {
         }
     }
 
+    private static double[] solution(LuFactorization f, int n) {
+        double[] x = new double[n];
+        Arrays.setAll(x, i -> 1 + 0.1 * (i % 7));
+        f.solveTransposed(x);
+        return x;
+    }
+
+    /**
+     * The factorizations of a contingency do not depend on the contingencies factorized before, whatever the
+     * interleaving of partial factorizations, full Newton refactorizations (done in the second buffer), restores and
+     * other entry maps: the partial factorization of contingency B after contingency A and its Newton iterations is
+     * bitwise the one of B alone, and so are its full refactorizations; A again after B is A again.
+     */
+    @Test
+    void interleavedContingenciesAreIndependent() {
+        Grid base = Grid.of(NETWORK, 7, new boolean[BUSES]);
+        LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), LuOptions.DEFAULT);
+        EntryMap map = a.entryMap();
+        EntryMap otherMap = a.mapEntries(base.matrix.pattern());
+        int n = base.matrix.size();
+        Random random = new Random(17);
+        for (int trial = 0; trial < 20; trial++) {
+            int[] branchA = NETWORK.branches().get(random.nextInt(NETWORK.branches().size()));
+            int[] branchB = NETWORK.branches().get(random.nextInt(NETWORK.branches().size()));
+            double[][] denseA = branchChange(base.dense, branchA[0], branchA[1], 0.3);
+            double[] valuesA = base.valuesOf(denseA);
+            double[] newtonA = base.valuesOf(branchChange(denseA, branchA[0], branchA[0], 1.05));
+            double[] valuesB = base.valuesOf(trial % 2 == 0 ? branchChange(base.dense, branchB[0], branchB[1], 0.6) : busLoss(base.dense, 2 + random.nextInt(BUSES - 2)));
+            double[] newtonB = valuesB.clone();
+            for (int e = 0; e < newtonB.length; e++) {
+                newtonB[e] *= 1 + 1e-3 * Math.sin(e);
+            }
+            String context = "trial " + trial;
+            State partialB;
+            double[] xPartialB;
+            State fullB;
+            double[] xFullB;
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorizeReference(map, base.matrix.values());
+                f.factorizePartial(map, valuesB, null, 0);
+                partialB = State.of(f);
+                xPartialB = solution(f, n);
+                f.factorize(map, newtonB);
+                fullB = State.of(f);
+                xFullB = solution(f, n);
+            }
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorizeReference(map, base.matrix.values());
+                State reference = State.of(f);
+                // contingency A, two Newton iterations, another entry map in between for odd trials, then B
+                f.factorizePartial(map, valuesA, null, 0);
+                State partialA = State.of(f);
+                f.factorize(map, newtonA);
+                if (trial % 2 == 1) {
+                    f.factorize(otherMap, newtonA);
+                }
+                f.factorize(map, newtonA);
+                if (trial % 3 == 0) {
+                    f.restoreReference();
+                    State.of(f).assertSame(reference, context + " restored");
+                }
+                f.factorizePartial(map, valuesB, null, 0);
+                State.of(f).assertSame(partialB, context + " partial B");
+                assertArrayEquals(xPartialB, solution(f, n), 0, context + " partial B solution");
+                f.factorize(map, newtonB);
+                State.of(f).assertSame(fullB, context + " Newton B");
+                assertArrayEquals(xFullB, solution(f, n), 0, context + " Newton B solution");
+                f.factorizePartial(map, valuesA, null, 0);
+                State.of(f).assertSame(partialA, context + " partial A again");
+            }
+        }
+    }
+
+    /**
+     * Two partial factorizations in a row (a contingency whose first iterate converged, then the next one): the second
+     * one is bitwise the one done alone after the reference, its blocks of {@code D U} stored in the rows of the blocks
+     * above the path of the first one included.
+     */
+    @Test
+    void consecutivePartialFactorizationsAreIndependent() {
+        Grid base = Grid.of(NETWORK, 8, new boolean[BUSES]);
+        LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), LuOptions.DEFAULT);
+        EntryMap map = a.entryMap();
+        int n = base.matrix.size();
+        List<int[]> branches = NETWORK.branches();
+        for (int trial = 0; trial < 40; trial++) {
+            int[] branchA = branches.get((7 * trial) % branches.size());
+            int[] branchB = branches.get((13 * trial + 5) % branches.size());
+            // large changes: the scale factors of the changed rows change, and with them the blocks of U computed on
+            // the paths, also those stored in the rows of off-path blocks
+            double[] valuesA = base.valuesOf(branchChange(base.dense, branchA[0], branchA[1], trial % 2 == 0 ? 8 : 0.05));
+            double[] valuesB = base.valuesOf(branchChange(base.dense, branchB[0], branchB[1], 0.6));
+            State alone;
+            double[] x;
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorizeReference(map, base.matrix.values());
+                f.factorizePartial(map, valuesB, null, 0);
+                alone = State.of(f);
+                x = solution(f, n);
+            }
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorizeReference(map, base.matrix.values());
+                f.factorizePartial(map, valuesA, null, 0);
+                f.factorizePartial(map, valuesB, null, 0);
+                State.of(f).assertSame(alone, "trial " + trial);
+                assertArrayEquals(x, solution(f, n), 0, "trial " + trial);
+            }
+        }
+    }
+
     @Test
     void sequencesInsideAContingencyKeepTheReference() {
         // contingency A, Newton iterations on it (full factorizations), contingency B, back to A: the results of a
@@ -463,6 +573,22 @@ class PartialRefactorizationTest {
             }
             // the non-finite and singular cases (a rejected change set is a misuse, not a failed factorization)
             assertEquals(2, f.counters().getFailedFactorizations());
+
+            // failed Newton refactorizations after a partial factorization (second set of factors): the restore and the
+            // next partial factorization give the same states as without them
+            f.factorizePartial(map, contingency, null, 0);
+            State partial = State.of(f);
+            Runnable[] newtonFailures = {
+                () -> assertThrows(NonFiniteValueException.class, () -> f.factorize(map, nan)),
+                () -> assertThrows(SingularMatrixException.class, () -> f.factorize(map, singular))};
+            for (int k = 0; k < newtonFailures.length; k++) {
+                newtonFailures[k].run();
+                f.restoreReference();
+                State.of(f).assertSame(reference, "after Newton failure " + k);
+                f.factorizePartial(map, contingency, null, 0);
+                State.of(f).assertSame(partial, "partial after Newton failure " + k);
+            }
+            assertEquals(4, f.counters().getFailedFactorizations());
         }
         // a reference that cannot be factorized: no reference
         try (LuFactorization f = a.newFactorization()) {
@@ -500,6 +626,69 @@ class PartialRefactorizationTest {
         }
     }
 
+    /**
+     * The threshold-pivoting fallback of a factorization inside a contingency (a Newton refactorization, or a partial
+     * factorization performed in full) recomputes the scale factors: the restore still gives the reference state
+     * bitwise, and the next partial factorization the same state as without the fallback.
+     */
+    @Test
+    void restoreAfterAFallback() {
+        // 9 blocks [0 a; b 1e-300] with the diagonal pairing (see FallbackTest): perturbed beyond the correction's rank
+        // and no refinement step allowed, the fallback takes over; with a dominant diagonal, a regular reference
+        int blocks = LowRankCorrection.MAX_RANK + 1;
+        int n = 2 * blocks;
+        double[][] swapped = new double[n][n];
+        double[][] dominant = new double[n][n];
+        for (int k = 0; k < blocks; k++) {
+            swapped[2 * k][2 * k + 1] = 1 + k;
+            swapped[2 * k + 1][2 * k] = 2 + k;
+            swapped[2 * k + 1][2 * k + 1] = 1e-300;
+            dominant[2 * k][2 * k] = 10;
+            dominant[2 * k][2 * k + 1] = 1 + k;
+            dominant[2 * k + 1][2 * k] = 2 + k;
+            dominant[2 * k + 1][2 * k + 1] = 10;
+        }
+        double[][] contingency = copy(dominant);
+        contingency[n - 1][n - 1] = 12;
+        CscMatrix m = LuFactorizationTest.matrix(dominant);
+        int[] diagonal = new int[n];
+        Arrays.setAll(diagonal, i -> i);
+        LuOptions options = LuOptions.builder().kernel(LuOptions.KernelSelection.SCALAR).refinementMaxStepsPerturbed(0).build();
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.of(diagonal, diagonal), options);
+        EntryMap map = a.entryMap();
+        double[] contingencyValues = LuFactorizationTest.matrix(contingency).values();
+        double[] swappedValues = LuFactorizationTest.matrix(swapped).values();
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(map, m.values());
+            State reference = State.of(f);
+            Factors primary = f.factors();
+            f.factorizePartial(map, contingencyValues, null, 0);
+            assertEquals(FactorizationReport.Kind.PARTIAL, f.report().kind());
+            State partial = State.of(f);
+            for (boolean newton : new boolean[] {true, false}) {
+                String context = newton ? "fallback of a Newton refactorization" : "fallback of a partial factorization";
+                long fallbacks = f.counters().getFallbacks();
+                if (newton) {
+                    f.factorize(map, swappedValues);
+                    // the Newton refactorization goes to the second set of factors, the partial state is kept
+                    assertNotSame(primary, f.factors(), context);
+                } else {
+                    f.factorizePartial(map, swappedValues, null, 0);
+                }
+                assertEquals(fallbacks + 1, f.counters().getFallbacks(), context);
+                assertAccurate(f, swapped, context);
+                f.restoreReference();
+                assertSame(primary, f.factors(), context);
+                State.of(f).assertSame(reference, context + ", restored");
+                assertAccurate(f, dominant, context + ", restored");
+                f.factorizePartial(map, contingencyValues, null, 0);
+                assertEquals(FactorizationReport.Kind.PARTIAL, f.report().kind(), context);
+                State.of(f).assertSame(partial, context + ", next partial");
+                assertAccurate(f, contingency, context + ", next partial");
+            }
+        }
+    }
+
     @Test
     void perturbedPivotsGiveFullFactorizations() {
         // a tiny leading pivot (regular matrix): the reference has a perturbed pivot
@@ -529,15 +718,18 @@ class PartialRefactorizationTest {
         tinyValues[0] = 1e-20;
         try (LuFactorization f = b.newFactorization()) {
             f.factorizeReference(b.entryMap(), r.values());
+            State reference = State.of(f);
             f.factorizePartial(b.entryMap(), tinyValues, null, 0);
             assertEquals(FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, f.report().kind());
             assertTrue(f.report().perturbedPivots() > 0);
             double[] x = {1, 0, 0, 0};
             f.solve(x);
             assertTrue(Accuracy.backwardError(tiny, x, new double[] {1, 0, 0, 0}, false) <= 1e-15);
-            // then partial again from the (regular) reference
+            // then partial again from the (regular) reference: the primary factors, left different from the reference on
+            // the blocks of the interrupted partial factorization only, are fully back to the reference
             f.factorizePartial(b.entryMap(), r.values(), null, 0);
             assertEquals(FactorizationReport.Kind.PARTIAL, f.report().kind());
+            State.of(f).assertSame(reference, "partial after a perturbed partial factorization");
         }
     }
 
@@ -546,11 +738,17 @@ class PartialRefactorizationTest {
         Grid base = Grid.of(NETWORK, 7, new boolean[BUSES]);
         LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), LuOptions.DEFAULT);
         double[] contingency = base.valuesOf(busLoss(base.dense, 22));
+        double[][] newton = busLoss(base.dense, 22);
+        newton[3][3] *= 1.1;
+        double[] newtonValues = base.valuesOf(newton);
         double[] b = new double[base.dense.length];
         try (LuFactorization f = a.newFactorization()) {
             f.factorizeReference(a.entryMap(), base.matrix.values());
+            // a contingency: its partial factorization, a Newton refactorization (second set of factors) and the restore
             for (int k = 0; k < 2000; k++) {
                 f.factorizePartial(a.entryMap(), contingency, null, 0);
+                f.solveTransposed(b);
+                f.factorize(a.entryMap(), newtonValues);
                 f.solveTransposed(b);
                 f.restoreReference();
             }
@@ -561,6 +759,8 @@ class PartialRefactorizationTest {
             long before = bean.getCurrentThreadAllocatedBytes();
             for (int k = 0; k < 100; k++) {
                 f.factorizePartial(a.entryMap(), contingency, null, 0);
+                f.solveTransposed(b);
+                f.factorize(a.entryMap(), newtonValues);
                 f.solveTransposed(b);
                 f.restoreReference();
             }

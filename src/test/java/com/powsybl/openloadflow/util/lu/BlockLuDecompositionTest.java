@@ -1,0 +1,405 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow.util.lu;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.powsybl.math.matrix.DenseMatrix;
+import com.powsybl.math.matrix.DenseMatrixFactory;
+import com.powsybl.math.matrix.LUDecomposition;
+import com.powsybl.math.matrix.Matrix;
+import com.powsybl.math.matrix.MatrixException;
+import com.powsybl.openloadflow.lu.FactorizationReport;
+import com.powsybl.openloadflow.lu.LuOptions;
+import com.powsybl.openloadflow.lu.NonFiniteValueException;
+import com.powsybl.openloadflow.lu.SingularMatrixException;
+import com.powsybl.openloadflow.lu.StructurallySingularException;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+
+import java.util.List;
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * {@link BlockLuDecomposition}: solutions against the dense LU decomposition of powsybl-core (partial pivoting, an
+ * independent reference) on random systems, pairing choice, value updates, failure mapping to {@link MatrixException}
+ * and logging.
+ *
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+class BlockLuDecompositionTest {
+
+    /**
+     * Random sparse matrices dominated by one entry per column, at the diagonal or, without structural diagonal, at a
+     * cyclically shifted row. Strictly column diagonally dominant up to that permutation: condition numbers are small
+     * (below 10), so both decompositions must agree to about the machine precision.
+     */
+    private static double[][] randomMatrix(Random random, int n, boolean diagonal) {
+        double[][] a = new double[n][n];
+        for (int j = 0; j < n; j++) {
+            int dominantRow = diagonal ? j : (j + 1) % n;
+            double sum = 0;
+            for (int k = 0; k < 3; k++) {
+                int i = random.nextInt(n);
+                if (i != dominantRow && (diagonal || i != j)) {
+                    double v = random.nextDouble() * 2 - 1;
+                    sum += Math.abs(v) - Math.abs(a[i][j]);
+                    a[i][j] = v;
+                }
+            }
+            // scaled columns: the dominance is relative to each column
+            double scale = Math.pow(10, random.nextInt(7) - 3);
+            a[dominantRow][j] = (random.nextBoolean() ? 1 : -1) * (2 * sum + 1);
+            for (int i = 0; i < n; i++) {
+                a[i][j] *= scale;
+            }
+        }
+        return a;
+    }
+
+    private static Matrix fill(double[][] a, Matrix m) {
+        int n = a.length;
+        for (int j = 0; j < n; j++) {
+            for (int i = 0; i < n; i++) {
+                if (a[i][j] != 0) {
+                    m.set(i, j, a[i][j]);
+                }
+            }
+        }
+        return m;
+    }
+
+    private static void assertClose(double[] expected, double[] actual) {
+        double max = 1;
+        for (double v : expected) {
+            max = Math.max(max, Math.abs(v));
+        }
+        assertArrayEquals(expected, actual, 1e-12 * max);
+    }
+
+    @Test
+    void testRandomSystemsAgainstDenseLu() {
+        Random random = new Random(20261129L);
+        int diagonalCount = 0;
+        for (int test = 0; test < 200; test++) {
+            int n = 2 + random.nextInt(60);
+            boolean diagonal = test % 2 == 0;
+            double[][] a = randomMatrix(random, n, diagonal);
+            BlockLuMatrix m = (BlockLuMatrix) fill(a, new BlockLuMatrixFactory().create(n, n, 4 * n));
+            DenseMatrix dense = (DenseMatrix) fill(a, new DenseMatrixFactory().create(n, n, 0));
+            try (BlockLuDecomposition lu = (BlockLuDecomposition) m.decomposeLU();
+                 LUDecomposition denseLu = dense.decomposeLU()) {
+                assertEquals(diagonal, lu.isDiagonalPairing(), "test " + test);
+                diagonalCount += lu.isDiagonalPairing() ? 1 : 0;
+                for (boolean transposed : new boolean[] {false, true}) {
+                    double[] b = random.doubles(n, -1, 1).toArray();
+                    double[] x = b.clone();
+                    double[] expected = b.clone();
+                    if (transposed) {
+                        lu.solveTransposed(x);
+                        denseLu.solveTransposed(expected);
+                    } else {
+                        lu.solve(x);
+                        denseLu.solve(expected);
+                    }
+                    assertClose(expected, x);
+                }
+            }
+        }
+        assertEquals(100, diagonalCount);
+    }
+
+    @Test
+    void testDenseMatrixSolvesAreColumnSolves() {
+        // more right-hand sides than a panel of the solver (32 by default), in both orientations
+        Random random = new Random(7);
+        int n = 50;
+        int columns = 70;
+        double[][] a = randomMatrix(random, n, true);
+        Matrix m = fill(a, new BlockLuMatrixFactory().create(n, n, 4 * n));
+        try (LUDecomposition lu = m.decomposeLU()) {
+            for (boolean transposed : new boolean[] {false, true}) {
+                DenseMatrix b = new DenseMatrix(n, columns);
+                double[][] expected = new double[columns][];
+                for (int j = 0; j < columns; j++) {
+                    expected[j] = random.doubles(n, -1, 1).toArray();
+                    for (int i = 0; i < n; i++) {
+                        b.set(i, j, expected[j][i]);
+                    }
+                    if (transposed) {
+                        lu.solveTransposed(expected[j]);
+                    } else {
+                        lu.solve(expected[j]);
+                    }
+                }
+                if (transposed) {
+                    lu.solveTransposed(b);
+                } else {
+                    lu.solve(b);
+                }
+                for (int j = 0; j < columns; j++) {
+                    for (int i = 0; i < n; i++) {
+                        // the multiple right-hand side solves of the solver are bitwise its single solves
+                        assertEquals(expected[j][i], b.get(i, j), 0d);
+                    }
+                }
+            }
+            // a smaller matrix after a larger one reuses the buffer
+            DenseMatrix small = new DenseMatrix(n, 1);
+            small.set(0, 0, 1);
+            lu.solve(small);
+            double[] e0 = new double[n];
+            e0[0] = 1;
+            lu.solve(e0);
+            for (int i = 0; i < n; i++) {
+                assertEquals(e0[i], small.get(i, 0), 0d);
+            }
+        }
+    }
+
+    @Test
+    void testUpdateIgnoresIncrementalFlag() {
+        Random random = new Random(3);
+        int n = 30;
+        double[][] a = randomMatrix(random, n, false);
+        BlockLuMatrix m = (BlockLuMatrix) fill(a, new BlockLuMatrixFactory().create(n, n, 4 * n));
+        double[] b = random.doubles(n, -1, 1).toArray();
+        try (LUDecomposition lu = m.decomposeLU()) {
+            // new values on the same pattern: the pairing computed from the first values is kept
+            for (int index = 0; index < m.getValueCount(); index++) {
+                m.setAtIndex(index, m.getValues()[index] * (1 + 0.1 * random.nextDouble()));
+            }
+            lu.update(true);
+            double[] x1 = b.clone();
+            lu.solve(x1);
+            lu.update(false);
+            double[] x2 = b.clone();
+            lu.solve(x2);
+            assertArrayEquals(x1, x2, 0d);
+            // against a fresh decomposition of the new values
+            try (LUDecomposition dense = m.toDense().decomposeLU()) {
+                double[] expected = b.clone();
+                dense.solve(expected);
+                assertClose(expected, x1);
+            }
+        }
+    }
+
+    @Test
+    void testDuplicatedEntriesAreSummed() {
+        // [4 1; 1 3] with the (0, 0) entry given as 1 + 3 and the (1, 1) entry as 2 + 1 (non-consecutive duplicate)
+        Matrix m = new BlockLuMatrixFactory().create(2, 2, 6);
+        m.set(0, 0, 1);
+        m.set(1, 0, 1);
+        m.set(0, 0, 3);
+        m.set(1, 1, 2);
+        m.set(0, 1, 1);
+        m.set(1, 1, 1);
+        try (LUDecomposition lu = m.decomposeLU()) {
+            double[] x = {5, 4};
+            lu.solve(x);
+            assertArrayEquals(new double[] {1, 1}, x, 1e-15);
+        }
+    }
+
+    @Test
+    void testSingularMatrix() {
+        // rank 2 with a full pattern: numerically singular
+        Matrix m = new BlockLuMatrixFactory().create(3, 3, 9);
+        int[][] index = new int[3][3];
+        double[][] singular = {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}};
+        for (int j = 0; j < 3; j++) {
+            for (int i = 0; i < 3; i++) {
+                index[i][j] = m.addAndGetIndex(i, j, singular[i][j]);
+            }
+        }
+        MatrixException e = assertThrows(MatrixException.class, m::decomposeLU);
+        assertInstanceOf(SingularMatrixException.class, e.getCause());
+
+        // regular at the decomposition, singular at an update, regular again at the next one (Newton-Raphson retries
+        // a failed update(true) with update(false), and later iterations go on with the same decomposition)
+        double[][] regular = {{4, 2, 3}, {4, 9, 6}, {7, 8, 19}};
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                m.setAtIndex(index[i][j], regular[i][j]);
+            }
+        }
+        try (LUDecomposition lu = m.decomposeLU()) {
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) {
+                    m.setAtIndex(index[i][j], singular[i][j]);
+                }
+            }
+            assertThrows(MatrixException.class, () -> lu.update(true));
+            assertThrows(MatrixException.class, () -> lu.update(false));
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) {
+                    m.setAtIndex(index[i][j], regular[i][j]);
+                }
+            }
+            lu.update(true);
+            double[] x = {9, 19, 34};
+            lu.solve(x);
+            assertArrayEquals(new double[] {1, 1, 1}, x, 1e-14);
+        }
+    }
+
+    @Test
+    void testStructurallySingularMatrix() {
+        // second column empty
+        Matrix m = new BlockLuMatrixFactory().create(2, 2, 1);
+        m.set(0, 0, 1);
+        MatrixException e = assertThrows(MatrixException.class, m::decomposeLU);
+        assertInstanceOf(StructurallySingularException.class, e.getCause());
+    }
+
+    @Test
+    void testNonFiniteValue() {
+        Matrix m = new BlockLuMatrixFactory().create(2, 2, 2);
+        m.set(0, 0, 1);
+        int index = m.addAndGetIndex(1, 1, Double.NaN);
+        MatrixException e = assertThrows(MatrixException.class, m::decomposeLU);
+        assertInstanceOf(NonFiniteValueException.class, e.getCause());
+        m.setAtIndex(index, 2);
+        try (LUDecomposition lu = m.decomposeLU()) {
+            m.setAtIndex(index, Double.POSITIVE_INFINITY);
+            assertThrows(MatrixException.class, lu::update);
+        }
+        // without structural diagonal: the values go through the weighted matching first
+        Matrix offDiagonal = new BlockLuMatrixFactory().create(2, 2, 2);
+        offDiagonal.set(1, 0, Double.NaN);
+        offDiagonal.set(0, 1, 1);
+        assertThrows(MatrixException.class, offDiagonal::decomposeLU);
+    }
+
+    @Test
+    void testRightHandSideSize() {
+        Matrix m = new BlockLuMatrixFactory().create(2, 2, 2);
+        m.set(0, 0, 1);
+        m.set(1, 1, 2);
+        try (LUDecomposition lu = m.decomposeLU()) {
+            assertThrows(MatrixException.class, () -> lu.solve(new double[3]));
+            assertThrows(MatrixException.class, () -> lu.solveTransposed(new double[1]));
+            assertThrows(MatrixException.class, () -> lu.solve(new DenseMatrix(3, 1)));
+            assertThrows(MatrixException.class, () -> lu.solveTransposed(new DenseMatrix(1, 2)));
+            // no right-hand side
+            DenseMatrix empty = new DenseMatrix(2, 0);
+            lu.solve(empty);
+            assertEquals(0, empty.getColumnCount());
+        }
+    }
+
+    @Test
+    void testClosed() {
+        Matrix m = new BlockLuMatrixFactory().create(1, 1, 1);
+        m.set(0, 0, 2);
+        LUDecomposition lu = m.decomposeLU();
+        lu.close();
+        double[] b = {1};
+        assertThrows(IllegalStateException.class, () -> lu.solve(b));
+        assertThrows(IllegalStateException.class, lu::update);
+    }
+
+    @Test
+    void testFallback() {
+        // every factorization replaced by the threshold-pivoting fallback: same solutions
+        Random random = new Random(11);
+        int n = 40;
+        double[][] a = randomMatrix(random, n, false);
+        Matrix m = fill(a, new BlockLuMatrixFactory(LuOptions.builder().supervariables(true).forceFallback(true).build()).create(n, n, 4 * n));
+        try (LUDecomposition lu = m.decomposeLU(); LUDecomposition dense = m.toDense().decomposeLU()) {
+            double[] x = random.doubles(n, -1, 1).toArray();
+            double[] expected = x.clone();
+            lu.solveTransposed(x);
+            dense.solveTransposed(expected);
+            assertClose(expected, x);
+            assertEquals(FactorizationReport.Kind.FALLBACK, ((BlockLuDecomposition) lu).getFactorization().report().kind());
+        }
+    }
+
+    @Test
+    void testLogging() {
+        Logger logger = (Logger) LoggerFactory.getLogger(BlockLuDecomposition.class);
+        Level level = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+        try {
+            // checked solves (STRICT policy): a non-finite right-hand side misses the accuracy target, which is
+            // logged once per factorization
+            Matrix m = new BlockLuMatrixFactory(LuOptions.builder().accuracyPolicy(LuOptions.AccuracyPolicy.STRICT).build()).create(2, 2, 3);
+            m.set(0, 0, 1);
+            m.set(1, 0, 1);
+            m.set(1, 1, 1);
+            try (LUDecomposition lu = m.decomposeLU()) {
+                double[] b = {Double.NaN, 1};
+                lu.solve(b);
+                assertTrue(Double.isNaN(b[0]));
+                lu.solve(new double[] {Double.NaN, 1});
+                assertEquals(1, countWarnings(appender));
+                lu.update();
+                lu.solve(new double[] {Double.NaN, 1});
+                assertEquals(2, countWarnings(appender));
+            }
+            // refinement armed by a large multiplier (1e6, pivot 1e-6 on scaled entries of 1, not grouped into a 2x2
+            // block since the three columns have different couplings), logged at debug level
+            double eps = 1e-6;
+            Matrix armed = new BlockLuMatrixFactory().create(3, 3, 7);
+            armed.set(0, 0, eps);
+            armed.set(1, 0, 1);
+            armed.set(0, 1, 1);
+            armed.set(1, 1, 1);
+            armed.set(2, 1, 1);
+            armed.set(1, 2, 1);
+            armed.set(2, 2, 2);
+            try (BlockLuDecomposition lu = (BlockLuDecomposition) armed.decomposeLU()) {
+                assertTrue(lu.getFactorization().report().refinementArmed());
+                double[] x = {1 + eps, 3, 3};
+                lu.solve(x);
+                assertArrayEquals(new double[] {1, 1, 1}, x, 1e-15);
+            }
+            List<String> messages = appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertTrue(messages.stream().anyMatch(s -> s.startsWith("Block LU decomposition of a matrix of order 2 with 3 entries (diagonal pairing")), messages::toString);
+            assertTrue(messages.stream().anyMatch(s -> s.startsWith("Block LU factorization armed refinement")), messages::toString);
+            assertTrue(messages.stream().anyMatch(s -> s.startsWith("Block LU solve missed the accuracy target")), messages::toString);
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(level);
+        }
+    }
+
+    private static long countWarnings(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream().filter(event -> event.getLevel() == Level.WARN).count();
+    }
+
+    @Test
+    void testDiagonalPairingWithZeroDiagonalValue() {
+        // structural diagonal present but a zero value at decomposition time (as in a reused reference structure):
+        // the 2x2 block of the two coupled columns pivots inside, without perturbation
+        Matrix m = new BlockLuMatrixFactory().create(2, 2, 4);
+        m.set(0, 0, 0);
+        m.set(1, 0, 2);
+        m.set(0, 1, 3);
+        m.set(1, 1, 1);
+        try (BlockLuDecomposition lu = (BlockLuDecomposition) m.decomposeLU()) {
+            assertTrue(lu.isDiagonalPairing());
+            double[] x = {3, 3};
+            lu.solve(x);
+            assertArrayEquals(new double[] {1, 1}, x, 1e-15);
+            assertEquals(0, lu.getFactorization().report().perturbedPivots());
+            double[] y = {2, 4};
+            lu.solveTransposed(y);
+            assertArrayEquals(new double[] {1, 1}, y, 1e-15);
+        }
+    }
+}

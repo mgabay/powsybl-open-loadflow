@@ -149,20 +149,28 @@ class MinimumDegreeOrderingTest {
             String context = "seed " + seed + " trial " + trial;
             int[] md = MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE);
             assertPermutation(md, n);
-            // degrees from 1 (or 3) up kept in the heap rather than in the buckets: same order
-            assertArrayEquals(md, MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE, 1, null), context);
-            assertArrayEquals(md, MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE, 3, null), context);
-            // each step eliminates a node of minimum weighted degree, smallest number first
+            // keys beyond small limits, or all keys, kept in the heap rather than in the bitsets: same order
+            for (MinimumDegreeOrdering.QueueLimits limits : new MinimumDegreeOrdering.QueueLimits[] {
+                new MinimumDegreeOrdering.QueueLimits(1, 1, 0), new MinimumDegreeOrdering.QueueLimits(3, 2, 100),
+                new MinimumDegreeOrdering.QueueLimits(8, 8, 2)}) {
+                assertArrayEquals(md, MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE, limits, null), context + " " + limits);
+            }
+            // each step eliminates a node of minimum weighted degree, then of minimum level (height of the subtree it
+            // closes in the elimination tree), then of smallest number
             List<TreeSet<Integer>> adj = sets(g);
             boolean[] done = new boolean[n];
+            int[] height = new int[n]; // level each node would get: 1 + largest height of the eliminated nodes coupled with it
+            Arrays.fill(height, 1);
             for (int v : md) {
                 long best = Long.MAX_VALUE;
+                int bestHeight = Integer.MAX_VALUE;
                 int bestNode = -1;
                 for (int u = 0; u < n; u++) {
                     if (!done[u]) {
                         long d = adj.get(u).stream().mapToLong(w -> g.weight[w]).sum();
-                        if (d < best) {
+                        if (d < best || d == best && height[u] < bestHeight) {
                             best = d;
+                            bestHeight = height[u];
                             bestNode = u;
                         }
                     }
@@ -170,6 +178,9 @@ class MinimumDegreeOrderingTest {
                 assertEquals(bestNode, v, context);
                 done[v] = true;
                 TreeSet<Integer> nb = adj.get(v);
+                for (int u : nb) {
+                    height[u] = Math.max(height[u], height[v] + 1);
+                }
                 for (int u : nb) {
                     adj.get(u).remove(v);
                     for (int w : nb) {
@@ -217,7 +228,7 @@ class MinimumDegreeOrderingTest {
             // and the recorded parents are those of the elimination tree
             int[] md = MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE);
             MinimumDegreeOrdering.FilledPattern filled = new MinimumDegreeOrdering.FilledPattern(n, 0);
-            MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE, MinimumDegreeOrdering.BUCKET_DEGREE_LIMIT, filled);
+            MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE, MinimumDegreeOrdering.DEFAULT_LIMITS, filled);
             int[] mdPosition = MinimumDegreeOrdering.inverse(md);
             assertArrayEquals(EliminationTree.parents(g, md, mdPosition), filled.parents(mdPosition));
         }
@@ -360,10 +371,12 @@ class MinimumDegreeOrderingTest {
         assertEquals(0, result.order()[n - 1]);
         assertPermutation(result.order(), n);
         // with the default threshold (max(16, 64)) the center is not dense: minimum degree eliminates the leaves until
-        // the center ties with the last leaf, and wins the tie (smallest number)
+        // the center ties with the last leaf; the leaf has the smaller level (1, the center would get 2) and goes first
         BlockOrdering.Result defaultResult = new MinimumDegreeOrdering().order(g, LuOptions.DEFAULT);
         assertEquals(0, defaultResult.denseNodeCount());
-        assertEquals(0, MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE)[n - 2]);
+        int[] md = MinimumDegreeOrdering.minimumDegree(g, new boolean[n], Long.MAX_VALUE);
+        assertEquals(n - 1, md[n - 2]);
+        assertEquals(0, md[n - 1]);
     }
 
     @Test

@@ -144,9 +144,11 @@ class LuFactorizationTest {
     void indicatorsMatchADenseFactorizationOfTheEquilibratedMatrix() {
         // badly scaled 4x4 matrix with fill and a non-identity elimination order; the indicators are recomputed from a
         // dense LU without pivoting of R A C (power-of-2 row then column max-norm equilibration) in slot order
+        // (scale factors chosen so that the elimination order of the minimum degree ordering has growth: maxL 20,
+        // rgrowth 0.14)
         double[][] base = {{1, 2, 0, 2}, {2, 1, 2, 0}, {0, 2, 1, 2}, {2, 0, 2, 1.5}};
-        double[] r = {1e6, 1e-3, 1, 1e-7};
-        double[] c = {1e-4, 1e2, 1e5, 1};
+        double[] r = {8, 1e-3, 1, 1e-2};
+        double[] c = {1e-1, 1e2, 1e1, 1};
         double[][] d = new double[4][4];
         for (int i = 0; i < 4; i++) {
             for (int j = 0; j < 4; j++) {

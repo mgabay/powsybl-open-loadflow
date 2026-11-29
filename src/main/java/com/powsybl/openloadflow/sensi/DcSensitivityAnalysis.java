@@ -72,8 +72,9 @@ public class DcSensitivityAnalysis extends AbstractSensitivityAnalysis<DcVariabl
         super(matrixFactory, connectivityFactory, parameters);
     }
 
-    private static DcLoadFlowParameters createDcLoadFlowParameters(LfNetworkParameters networkParameters, MatrixFactory matrixFactory,
+    private static DcLoadFlowParameters createDcLoadFlowParameters(LfNetworkParameters networkParameters, MatrixFactory providerMatrixFactory,
                                                                    LoadFlowParameters lfParameters, OpenLoadFlowParameters parametersExt) {
+        MatrixFactory matrixFactory = parametersExt.getLinearSolver().selectMatrixFactory(providerMatrixFactory);
         var equationSystemCreationParameters = new DcEquationSystemCreationParameters()
                 .setUpdateFlows(true)
                 .setForcePhaseControlOffAndAddAngle1Var(true)

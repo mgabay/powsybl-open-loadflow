@@ -719,7 +719,7 @@ Whether the Jacobian matrix is given to the LU decomposition permuted so that ea
 determines (see [Equation system solving](loadflow.md#equation-system-solving)). This makes the solves of a sparse LU more accurate without
 changing the equation system nor its solution. It can be one of:
 - `AUTO`: the Jacobian of AC load flows (balanced or asymmetrical, and so of AC security and sensitivity analyses) is permuted when the LU
-  decomposition is sparse (KLU). The other linear systems are left in model numbering: the dense LU chooses its pivots by value (partial pivoting),
+  decomposition is sparse (KLU, or the block LU solver of [`linearSolver`](#linearsolver)). The other linear systems are left in model numbering: the dense LU chooses its pivots by value (partial pivoting),
   so the order of the rows and columns does not matter to it; the model numbering of DC systems already puts most natural pairs on the diagonal,
   so that the small accuracy gain would not pay for the permutation of the right-hand side and of the solution at each solve; the voltage
   initializers solve their linear system once; and the Newton-Krylov solver factorizes the Jacobian itself (only the solves of its incremental
@@ -731,6 +731,28 @@ changing the equation system nor its solution. It can be one of:
 The fast decoupled solver never permutes its own matrices.
 
 The default value is `AUTO`.
+
+(param-lf-linear-solver)=
+#### linearSolver
+The solver of the Jacobian matrices and of the other linear systems of the load flow (AC and DC), and so of security and sensitivity
+analyses (admittance matrix of the voltage target check, voltage initializers, sensitivities of the incremental outer loops). It can be one of:
+- `DEFAULT`: the matrix factory given to the provider, the native sparse LU decomposition (KLU) by default;
+- `BLOCK_LU`: a pure Java sparse LU decomposition of the Jacobian in 2x2 blocks of the natural pairs of each bus (see
+  [`jacobianNaturalPairing`](#jacobiannaturalpairing)), with static pivoting within the blocks, scaling, and an accuracy control that refines
+  the solves of an ill-conditioned matrix and falls back to threshold pivoting when needed: its solutions have componentwise backward errors
+  close to the machine precision on the Jacobians of transmission networks. In security and sensitivity analyses with
+  [`preserveJacobianStructure`](#preservejacobianstructure), the base case is kept as a reference and the factorization of each contingency
+  only recomputes the part of the factors that its changes reach; the results do not depend on the order of the contingencies nor on the
+  number of threads. The sensitivity analyses only compute the state values read by the sensitivity functions. Each security or
+  sensitivity analysis thread keeps the factors, a second set of factors for the Newton-Raphson iterations of the contingencies, and a copy of
+  the reference factors (about three times the memory of the factors). A numerically singular matrix is reported as such, where KLU may
+  return a solution dominated by rounding errors: a load flow may then end with the status `SOLVER_FAILED` where it ended with
+  `MAX_ITERATION_REACHED` with KLU.
+
+With the Newton-Krylov solver (see [`acSolverType`](#acsolvertype)), the iterations themselves are solved by KINSOL with its own linear solver,
+the other linear systems (incremental outer loops, voltage initializers, admittance matrix) with the selected one.
+
+The default value is `DEFAULT`.
 
 (param-lf-asymmetrical-value-based-sequence-pairing)=
 #### asymmetricalValueBasedSequencePairing

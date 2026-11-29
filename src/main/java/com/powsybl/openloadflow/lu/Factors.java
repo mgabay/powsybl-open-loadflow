@@ -55,6 +55,13 @@ final class Factors {
     /** Largest scaled magnitude of each column of the matrix (slot numbering), at the last scaling. */
     final double[] colMaxScaled;
 
+    /**
+     * Whether {@link #rowScale}, {@link #colScale} and {@link #colMaxScaled} hold those of the reference factorization of
+     * the owning {@link LuFactorization}, so that using the reference scaling needs no copy. Cleared by every write
+     * that may change them, set by the copies from or to the reference.
+     */
+    boolean referenceScaled;
+
     /** Largest scaled magnitude of each column of {@code U} (slot numbering), diagonal block included. */
     final double[] colMaxU;
 

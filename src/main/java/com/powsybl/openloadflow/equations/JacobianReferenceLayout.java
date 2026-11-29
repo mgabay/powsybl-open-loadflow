@@ -31,6 +31,8 @@ final class JacobianReferenceLayout {
 
     private final long[] pairedRowKeys;
 
+    private final TLongIntHashMap slotByPairedRowKey;
+
     private final int[] columnStarts;
 
     private final int[] elementRows;
@@ -58,6 +60,14 @@ final class JacobianReferenceLayout {
             rowByKey.put(rowKeys[row], row);
         }
         this.pairedRowKeys = pairedRowKeys;
+        // slots: the columns paired on the diagonal with their variable (the pairs of a solver layout), whose pivot is
+        // the derivative with respect to that variable whatever the equation of the column
+        slotByPairedRowKey = new TLongIntHashMap(2 * size, 0.5f, NO_KEY, -1);
+        for (int column = 0; column < size; column++) {
+            if (pairedRowKeys[column] != NO_KEY && pairedRowKeys[column] == rowKeys[column]) {
+                slotByPairedRowKey.put(pairedRowKeys[column], column);
+            }
+        }
 
         // elements grouped by column (counting sort), then sorted by row within each column for binary searches
         int elementCount = rows.size();
@@ -100,6 +110,16 @@ final class JacobianReferenceLayout {
     }
 
     /**
+     * @return the column (slot) whose equation is paired on the diagonal with the variable of the given key (row and
+     * column of the slot are the same), or -1 if none: the column an equation absent from the reference structure can
+     * take when its own equation is not in the current structure (e.g. the reactive power balance of a bus in the slot
+     * of its voltage target, both paired with its voltage magnitude)
+     */
+    int getSlotColumn(long pairedRowKey) {
+        return pairedRowKey == NO_KEY ? -1 : slotByPairedRowKey.get(pairedRowKey);
+    }
+
+    /**
      * Insertion sort: a column has a few elements, usually already sorted by row.
      */
     private void sortColumnByRow(int start, int end) {
@@ -136,9 +156,10 @@ final class JacobianReferenceLayout {
      * @param deadColumns the dead columns
      * @param deadRowPositions for each row, its position among the dead rows, or -1 if it is not dead
      * @param deadRowCount number of dead rows, equal to the number of dead columns
+     * @param pairedDeadRows if not null, receives the position among the dead rows of the pair of each dead column
      * @return for each dead column, the element index of its pair, or null if no perfect matching exists
      */
-    int[] pairDeadSlots(int[] deadColumns, int[] deadRowPositions, int deadRowCount) {
+    int[] pairDeadSlots(int[] deadColumns, int[] deadRowPositions, int deadRowCount, int[] pairedDeadRows) {
         int deadCount = deadColumns.length;
         // candidate dead rows of each dead column (elements of the reference structure), natural pair first
         int[] candidateStarts = new int[deadCount + 1];
@@ -189,6 +210,9 @@ final class JacobianReferenceLayout {
         int[] pairElementIndexes = new int[deadCount];
         for (int c = 0; c < deadCount; c++) {
             pairElementIndexes[c] = candidateElementIndexes.getQuick(candidateOfColumn[c]);
+            if (pairedDeadRows != null) {
+                pairedDeadRows[c] = candidateRows.getQuick(candidateOfColumn[c]);
+            }
         }
         return pairElementIndexes;
     }

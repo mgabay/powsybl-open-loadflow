@@ -98,6 +98,65 @@ class BlockLuMatrixFromArraysTest {
         }
     }
 
+    /**
+     * {@link StructuredLuDecomposition#useMatrix}: another pattern inside the blocks of the analysis is factorized
+     * without a new analysis; a pattern outside them is refused, the decomposition keeping its matrix; the analysed
+     * matrix can be given back.
+     */
+    @Test
+    void testUseMatrix() {
+        BlockLuMatrix matrix = create();
+        // column 0 now only has its diagonal block entries (rows 0 and 1, both of the first block): fits
+        int[] fittingStart = {0, 2, 4, 8, 11};
+        int[] fittingRows = {0, 1, 0, 1, 2, 3, 2, 0, 3, 2, 1};
+        double[] fittingValues = {1, 2, 3, 1, 4, 1, 1, 0.25, 2, -1, 0.1};
+        BlockLuMatrix fitting = new BlockLuMatrixFactory().create(fittingStart, fittingRows, fittingValues, blocks());
+        try (LUDecomposition lu = matrix.decomposeLU()) {
+            StructuredLuDecomposition structured = (StructuredLuDecomposition) lu;
+            assertTrue(structured.useMatrix(matrix));
+            assertTrue(structured.useMatrix(fitting));
+            assertThrows(MatrixException.class, () -> lu.solve(new double[4])); // not factorized yet
+            lu.update(false);
+            try (LUDecomposition reference = fitting.toDense().decomposeLU()) {
+                double[] expected = {1, 2, 3, 4};
+                double[] actual = expected.clone();
+                reference.solve(expected);
+                lu.solve(actual);
+                assertArrayEquals(expected, actual, TOLERANCE);
+            }
+            assertTrue(structured.useMatrix(matrix));
+            lu.update(true);
+            assertSolves(matrix, lu, VALUES);
+
+            assertThrows(MatrixException.class, () -> structured.useMatrix(new DenseMatrix(4, 4)));
+            BlockLuMatrix other = new BlockLuMatrixFactory().create(new int[] {0, 1, 2}, new int[] {0, 1}, new double[] {1, 1},
+                    BlockStructure.of(new int[] {0, 1}, new int[] {0, 1}));
+            assertThrows(MatrixException.class, () -> structured.useMatrix(other));
+        }
+    }
+
+    /**
+     * A pattern linking two blocks that the factors do not link is refused.
+     */
+    @Test
+    void testUseMatrixOutsideTheAnalysis() {
+        // three 1x1 blocks, coupling 0-1 only
+        BlockStructure blocks = BlockStructure.of(new int[] {0, 1, 2}, new int[] {0, 1, 2});
+        BlockLuMatrixFactory factory = new BlockLuMatrixFactory();
+        BlockLuMatrix matrix = factory.create(new int[] {0, 2, 4, 5}, new int[] {0, 1, 0, 1, 2}, new double[] {2, 1, 1, 3, 4}, blocks);
+        BlockLuMatrix outside = factory.create(new int[] {0, 3, 5, 6}, new int[] {0, 1, 2, 0, 1, 2}, new double[] {2, 1, 1, 1, 3, 4}, blocks);
+        try (LUDecomposition lu = matrix.decomposeLU()) {
+            StructuredLuDecomposition structured = (StructuredLuDecomposition) lu;
+            assertFalse(structured.useMatrix(outside));
+            double[] b = {1, 1, 1};
+            lu.solve(b); // still the factors of the analysed matrix
+            assertEquals(0.25, b[2], 1e-15);
+        }
+        LUDecomposition closed = matrix.decomposeLU();
+        closed.close();
+        assertThrows(MatrixException.class, () -> ((StructuredLuDecomposition) closed).useMatrix(matrix));
+    }
+
     @Test
     void testInvalidArrays() {
         BlockLuMatrixFactory factory = new BlockLuMatrixFactory();

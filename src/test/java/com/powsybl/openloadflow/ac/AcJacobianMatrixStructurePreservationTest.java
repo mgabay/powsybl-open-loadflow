@@ -172,6 +172,27 @@ class AcJacobianMatrixStructurePreservationTest {
     }
 
     /**
+     * Slot variables of the AC equations (C3): the reactive power distribution takes the slot of the voltage as the
+     * reactive power balance and the voltage target do, the slack distribution the slot of the angle as the active
+     * power balance does; the paired variable types used by the structure preservation itself are unchanged.
+     */
+    @Test
+    void testSlotVariableTypes() {
+        LfNetwork network = Networks.load(IeeeCdfNetworkFactory.create14(), new FirstSlackBusSelector()).getFirst();
+        EquationSystem<AcVariableType, AcEquationType> equationSystem = new AcEquationSystemCreator(network).create();
+        try (AcJacobianMatrix j = new AcJacobianMatrix(equationSystem, new DenseMatrixFactory(), network)) {
+            assertEquals(AcVariableType.BUS_V, j.getSlotVariableType(AcEquationType.DISTR_Q));
+            assertEquals(AcVariableType.BUS_V, j.getSlotVariableType(AcEquationType.BUS_TARGET_Q));
+            assertEquals(AcVariableType.BUS_V, j.getSlotVariableType(AcEquationType.BUS_TARGET_V));
+            assertEquals(AcVariableType.BUS_PHI, j.getSlotVariableType(AcEquationType.BUS_DISTR_SLACK_P));
+            assertEquals(AcVariableType.BUS_PHI, j.getSlotVariableType(AcEquationType.BUS_TARGET_P));
+            assertNull(j.getSlotVariableType(AcEquationType.BRANCH_TARGET_P1));
+            assertNull(j.getPairedVariableType(AcEquationType.DISTR_Q));
+            assertNull(j.getPairedVariableType(AcEquationType.BUS_DISTR_SLACK_P));
+        }
+    }
+
+    /**
      * The constructor without the preservation flag, kept for API compatibility, does not preserve the structure: the
      * loss of bus 12 gives a new matrix, of the reduced size, and a new full decomposition.
      */

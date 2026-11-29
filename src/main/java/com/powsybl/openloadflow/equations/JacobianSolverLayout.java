@@ -128,7 +128,8 @@ final class JacobianSolverLayout {
      *                are structurally present for the pairing
      * @param matrixFactory factory of the solver matrix
      * @return the layout, or null if the solver can use the model matrix as it is: non square or empty system, no
-     * accepted pair, or a layout equal to the identity on a matrix whose rows are already sorted
+     * accepted pair, or a layout equal to the identity on a matrix whose rows are already sorted (except for the block
+     * LU solver, which gets the blocks of the model through the layout)
      */
     static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> JacobianSolverLayout create(EquationSystem<V, E> equationSystem,
                                                                                                     JacobianEntries entries,
@@ -164,7 +165,8 @@ final class JacobianSolverLayout {
         computePositions(pairing, columnPositions, rowPositions);
         boolean identityColumns = isIdentity(columnPositions);
         boolean identityRows = isIdentity(rowPositions);
-        if (identityColumns && identityRows && entries.hasSortedRows()) {
+        if (identityColumns && identityRows && entries.hasSortedRows() && !(matrixFactory instanceof BlockLuMatrixFactory)) {
+            // the model matrix is the solver matrix; a block LU solver matrix is built anyway, for its block structure
             return null;
         }
         if (reusableLayout != null && reusableLayout.hasLayout(pairing, columnPositions, identityRows ? null : rowPositions)) {

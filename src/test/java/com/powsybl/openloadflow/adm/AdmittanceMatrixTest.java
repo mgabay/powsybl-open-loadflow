@@ -225,24 +225,39 @@ class AdmittanceMatrixTest {
     }
 
     /**
-     * The floating network with a phase shift on one transformer: the admittance matrix is not symmetric. Whether the
-     * component is grounded depends on whether the admittance terms of the phase shifter make it exactly singular; the
-     * impedances must match the Kron reduction of the matrix as built either way.
+     * The floating network with a phase shift on one transformer: the admittance matrix is exactly singular and not
+     * symmetric (distinct right and left null vectors). Grounded, and the impedances of every ordered pair of buses match
+     * the Kron reduction.
      */
     @Test
     void testPhaseShiftImpedancesMatchKron() {
-        Network network = VoltageControlNetworkFactory.createWithGeneratorRemoteControlAndSmallSeparatingImpedance();
-        network.getTwoWindingsTransformer("tr2").newPhaseTapChanger()
-                .setTapPosition(0)
-                .setRegulationMode(PhaseTapChanger.RegulationMode.CURRENT_LIMITER)
-                .setRegulating(false)
-                .setRegulationValue(200)
-                .beginStep()
-                .setAlpha(5.0)
-                .endStep()
-                .add();
-        LfNetwork lfNetwork = LfNetwork.load(network, new LfNetworkLoaderImpl(), new FirstSlackBusSelector()).get(0);
-        assertKronImpedances(lfNetwork, List.<LfBus[]>of(new LfBus[] {lfNetwork.getBusById("vl2_0"), lfNetwork.getBusById("vl3_0")}), 1e-6);
+        for (double alpha : new double[] {5, 20, -20}) {
+            Network network = VoltageControlNetworkFactory.createWithGeneratorRemoteControlAndSmallSeparatingImpedance();
+            network.getTwoWindingsTransformer("tr2").newPhaseTapChanger()
+                    .setTapPosition(0)
+                    .setRegulationMode(PhaseTapChanger.RegulationMode.CURRENT_LIMITER)
+                    .setRegulating(false)
+                    .setRegulationValue(200)
+                    .beginStep()
+                    .setAlpha(alpha)
+                    .endStep()
+                    .add();
+            LfNetwork lfNetwork = LfNetwork.load(network, new LfNetworkLoaderImpl(), new FirstSlackBusSelector()).get(0);
+            var ySystem = AdmittanceEquationSystem.create(lfNetwork, new VariableSet<>());
+            List<LfBus> buses = busesWithEquations(lfNetwork, ySystem);
+            Map<LfBus, AdmittanceEquationSystem.FloatingBus> floatingBuses = ySystem.groundFloatingComponents();
+            assertEquals(buses.size(), floatingBuses.size(), "alpha " + alpha);
+            assertTrue(floatingBuses.values().stream().anyMatch(f -> f.rightNullVector().subtract(f.leftNullVector()).abs() > 1e-6), "alpha " + alpha);
+            List<LfBus[]> pairs = new ArrayList<>();
+            for (LfBus bus1 : buses) {
+                for (LfBus bus2 : buses) {
+                    if (bus1 != bus2) {
+                        pairs.add(new LfBus[] {bus1, bus2});
+                    }
+                }
+            }
+            assertKronImpedances(lfNetwork, pairs, 1e-9);
+        }
     }
 
     /**

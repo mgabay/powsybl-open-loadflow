@@ -28,11 +28,13 @@ import com.powsybl.openloadflow.equations.JacobianSolverLayoutTestUtil;
 import com.powsybl.openloadflow.equations.JacobianSolverLayoutTestUtil.Pairing;
 import com.powsybl.openloadflow.equations.Vectors;
 import com.powsybl.openloadflow.graph.EvenShiloachGraphDecrementalConnectivityFactory;
+import com.powsybl.openloadflow.lu.LuAnalysis;
 import com.powsybl.openloadflow.network.LfAsymBus;
 import com.powsybl.openloadflow.network.LfBus;
 import com.powsybl.openloadflow.network.LfNetwork;
 import com.powsybl.openloadflow.network.SlackBusSelectionMode;
 import com.powsybl.openloadflow.network.impl.Networks;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -40,6 +42,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.DoubleStream;
 import java.util.stream.Stream;
@@ -288,7 +291,11 @@ class AsymmetricalPairingTest {
      * @return the number of solves
      */
     private static int checkNewtonSolves(Network network) {
-        AcLoadFlowParameters acParameters = createParameters(network, new SparseMatrixFactory());
+        return checkNewtonSolves(network, new SparseMatrixFactory());
+    }
+
+    private static int checkNewtonSolves(Network network, MatrixFactory matrixFactory) {
+        AcLoadFlowParameters acParameters = createParameters(network, matrixFactory);
         LfNetwork lfNetwork = Networks.load(network, acParameters.getNetworkParameters()).get(0);
         try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
             var equationSystem = context.getEquationSystem();
@@ -328,6 +335,49 @@ class AsymmetricalPairingTest {
         assertEquals(AcSolverStatus.CONVERGED, dense.status());
         assertEquals(dense.iterations(), klu.iterations());
         for (LfBus bus : klu.network().getBuses()) {
+            LfBus denseBus = dense.network().getBusById(bus.getId());
+            LfAsymBus asym = bus.getAsym();
+            LfAsymBus denseAsym = denseBus.getAsym();
+            assertPhasorEquals(denseBus.getV(), denseBus.getAngle(), bus.getV(), bus.getAngle(), bus.getId() + " positive");
+            assertPhasorEquals(denseAsym.getVz(), denseAsym.getAngleZ(), asym.getVz(), asym.getAngleZ(), bus.getId() + " zero");
+            assertPhasorEquals(denseAsym.getVn(), denseAsym.getAngleN(), asym.getVn(), asym.getAngleN(), bus.getId() + " negative");
+        }
+    }
+
+    /**
+     * With the block LU solver: each bus is three 2x2 blocks (one per sequence, decision D7 of the solver design), with
+     * the 2x2 kernel and no padding; residual of each Newton solve, and the same iterations and states as with the
+     * dense LU, whatever the sequence angles of the unbalanced cases (requirement R56).
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("sweep")
+    void testSweepWithBlockLu(NamedNetwork network) {
+        assertTrue(checkNewtonSolves(network.supplier().get(), new BlockLuMatrixFactory()) > 1);
+        Network iidm = network.supplier().get();
+        AcLoadFlowParameters acParameters = createParameters(iidm, new BlockLuMatrixFactory());
+        LfNetwork lfNetwork = Networks.load(iidm, acParameters.getNetworkParameters()).get(0);
+        try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
+            AcStateVectorUtil.initStateVector(lfNetwork, context.getEquationSystem(), acParameters.getVoltageInitializer());
+            var j = context.getJacobianMatrix();
+            Map<String, Integer> blocks = JacobianSolverLayoutTestUtil.getSolverBlocks(j, context.getEquationSystem());
+            for (LfBus bus : lfNetwork.getBuses()) {
+                int positive = blocks.get(name(bus, BUS_PHI));
+                int zero = blocks.get(name(bus, BUS_PHI_ZERO));
+                int negative = blocks.get(name(bus, BUS_PHI_NEGATIVE));
+                assertEquals(positive, blocks.get(name(bus, BUS_V)));
+                assertEquals(zero, blocks.get(name(bus, BUS_V_ZERO)));
+                assertEquals(negative, blocks.get(name(bus, BUS_V_NEGATIVE)));
+                assertEquals(3, Set.of(positive, zero, negative).size());
+            }
+            LuAnalysis analysis = JacobianSolverLayoutTestUtil.analyzeSolverMatrix(j);
+            assertEquals(2, analysis.kernelBlockSize());
+            assertEquals(0, analysis.paddingCount());
+        }
+        Run blockLu = run(network.supplier().get(), new BlockLuMatrixFactory(), true);
+        Run dense = run(network.supplier().get(), new DenseMatrixFactory(), true);
+        assertEquals(AcSolverStatus.CONVERGED, blockLu.status());
+        assertEquals(dense.iterations(), blockLu.iterations());
+        for (LfBus bus : blockLu.network().getBuses()) {
             LfBus denseBus = dense.network().getBusById(bus.getId());
             LfAsymBus asym = bus.getAsym();
             LfAsymBus denseAsym = denseBus.getAsym();

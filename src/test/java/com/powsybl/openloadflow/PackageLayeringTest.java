@@ -107,6 +107,9 @@ class PackageLayeringTest {
                         .and(resideOutsideOfPackages("com.powsybl.openloadflow.equations..", "com.powsybl.openloadflow.ac.equations..",
                                 "com.powsybl.openloadflow.dc.equations..", "com.powsybl.openloadflow.adm..",
                                 "com.powsybl.openloadflow.network..", "com.powsybl.openloadflow.graph..", "com.powsybl.openloadflow.util",
+                                // the block LU solver (no dependency on Open Load Flow) and its matrix adapter, which the
+                                // Jacobian solver layout builds directly
+                                "com.powsybl.openloadflow.lu..", "com.powsybl.openloadflow.util.lu..",
                                 "com.powsybl.openloadflow.test..")))
                 .check(equationsClasses);
     }

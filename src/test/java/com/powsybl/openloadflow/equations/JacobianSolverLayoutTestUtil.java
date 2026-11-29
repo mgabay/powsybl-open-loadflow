@@ -8,8 +8,14 @@
 package com.powsybl.openloadflow.equations;
 
 import com.powsybl.math.matrix.DenseMatrix;
+import com.powsybl.math.matrix.SparseMatrix;
+import com.powsybl.openloadflow.lu.CscPattern;
+import com.powsybl.openloadflow.lu.LuAnalysis;
+import com.powsybl.openloadflow.lu.LuOptions;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrix;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -62,6 +68,33 @@ public final class JacobianSolverLayoutTestUtil {
             variables[rowPositions[row]] = rowNames.get(row);
         }
         return List.of(variables);
+    }
+
+    /**
+     * Get the block of each variable, by name, in the block structure of the block LU solver matrix of a Jacobian
+     * matrix with a solver layout (blocks numbered from 0, unpaired positions are blocks of their own).
+     */
+    public static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> Map<String, Integer> getSolverBlocks(JacobianMatrix<V, E> j,
+                                                                                                                    EquationSystem<V, E> equationSystem) {
+        BlockLuMatrix solverMatrix = (BlockLuMatrix) j.getSolverLayout().getSolverMatrix();
+        List<String> variables = getSolverVariableOrder(j, equationSystem);
+        Map<String, Integer> blocks = new HashMap<>();
+        for (int position = 0; position < variables.size(); position++) {
+            blocks.put(variables.get(position), solverMatrix.getBlockStructure().item(position));
+        }
+        return blocks;
+    }
+
+    /**
+     * Get the analysis of the block LU solver matrix of a Jacobian matrix with a solver layout, with its block
+     * structure, as computed by its LU decomposition.
+     */
+    public static LuAnalysis analyzeSolverMatrix(JacobianMatrix<?, ?> j) {
+        BlockLuMatrix solverMatrix = (BlockLuMatrix) j.getSolverLayout().getSolverMatrix();
+        SparseMatrix sparse = solverMatrix.toSparse();
+        int n = sparse.getColumnCount();
+        CscPattern pattern = new CscPattern(n, sparse.getColumnStart(), sparse.getRowIndices());
+        return LuAnalysis.analyze(pattern, solverMatrix.getBlockStructure(), LuOptions.DEFAULT);
     }
 
     /**

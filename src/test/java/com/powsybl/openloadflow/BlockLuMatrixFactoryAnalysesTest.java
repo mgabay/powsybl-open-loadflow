@@ -22,6 +22,7 @@ import com.powsybl.loadflow.LoadFlowResult;
 import com.powsybl.math.matrix.DenseMatrixFactory;
 import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.openloadflow.graph.EvenShiloachGraphDecrementalConnectivityFactory;
+import com.powsybl.openloadflow.lu.BlockStructure;
 import com.powsybl.openloadflow.network.SlackBusSelectionMode;
 import com.powsybl.openloadflow.sa.OpenSecurityAnalysisProvider;
 import com.powsybl.openloadflow.sensi.OpenSensitivityAnalysisProvider;
@@ -345,6 +346,12 @@ class BlockLuMatrixFactoryAnalysesTest {
             public BlockLuMatrix create(int rowCount, int columnCount, int estimatedValueCount) {
                 createdMatrices.incrementAndGet();
                 return super.create(rowCount, columnCount, estimatedValueCount);
+            }
+
+            @Override
+            public BlockLuMatrix create(int[] columnStart, int[] rowIndices, double[] values, BlockStructure blockStructure) {
+                createdMatrices.incrementAndGet();
+                return super.create(columnStart, rowIndices, values, blockStructure);
             }
         };
         SensitivityAnalysisResult actual = runBus4LossSensitivityAnalysis(countingFactory, true);

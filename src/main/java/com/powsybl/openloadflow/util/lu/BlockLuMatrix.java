@@ -17,6 +17,7 @@ import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.math.matrix.PrintConfig;
 import com.powsybl.math.matrix.SparseMatrix;
 import com.powsybl.math.matrix.SparseMatrixFactory;
+import com.powsybl.openloadflow.lu.BlockStructure;
 import com.powsybl.openloadflow.lu.CscPattern;
 import com.powsybl.openloadflow.lu.LuOptions;
 
@@ -65,6 +66,9 @@ public final class BlockLuMatrix extends AbstractMatrix {
     /** Last column an entry was added to, -1 before the first entry. */
     private int currentColumn = -1;
 
+    /** Pairing and blocks of the columns given by the creator of the matrix, or null (see {@link #getBlockStructure()}). */
+    private final BlockStructure blockStructure;
+
     private final class BlockLuElement implements Element {
 
         private final int index;
@@ -98,6 +102,46 @@ public final class BlockLuMatrix extends AbstractMatrix {
         int capacity = Math.max(estimatedValueCount, 4);
         rowIndices = new int[capacity];
         values = new double[capacity];
+        blockStructure = null;
+    }
+
+    /**
+     * A square matrix built at once from compressed sparse column arrays, which it keeps without copy, with the
+     * pairing and blocks of its columns (see {@link BlockLuMatrixFactory#create(int[], int[], double[], BlockStructure)}).
+     * It is complete: entries may still be appended to its last column, as to any matrix filled up to its last column,
+     * but it is not meant to be extended entry by entry.
+     */
+    BlockLuMatrix(int[] columnStart, int[] rowIndices, double[] values, BlockStructure blockStructure, LuOptions options) {
+        this.blockStructure = Objects.requireNonNull(blockStructure);
+        this.options = Objects.requireNonNull(options);
+        int n = blockStructure.size();
+        if (n < 1) {
+            throw new MatrixException("row count has to be strictly positive");
+        }
+        if (columnStart.length != n + 1 || columnStart[0] != 0) {
+            throw new MatrixException("Column starts of length " + columnStart.length + " for a matrix of order " + n);
+        }
+        int count = columnStart[n];
+        if (rowIndices.length < count || values.length < count) {
+            throw new MatrixException("Row index or value array shorter than the " + count + " entries");
+        }
+        for (int j = 0; j < n; j++) {
+            if (columnStart[j + 1] < columnStart[j]) {
+                throw new MatrixException("Decreasing column starts at column " + j);
+            }
+        }
+        for (int e = 0; e < count; e++) {
+            if (rowIndices[e] < 0 || rowIndices[e] >= n) {
+                throw new MatrixException("Row index out of bounds: " + rowIndices[e]);
+            }
+        }
+        rowCount = n;
+        columnCount = n;
+        this.columnStart = columnStart;
+        this.rowIndices = rowIndices;
+        this.values = values;
+        valueCount = count;
+        currentColumn = n - 1;
     }
 
     @Override
@@ -117,6 +161,14 @@ public final class BlockLuMatrix extends AbstractMatrix {
 
     LuOptions getOptions() {
         return options;
+    }
+
+    /**
+     * Returns the pairing and blocks of the columns given by the creator of the matrix, which the decomposition uses
+     * instead of finding its own (see {@link BlockLuDecomposition}), or null if none was given.
+     */
+    public BlockStructure getBlockStructure() {
+        return blockStructure;
     }
 
     /**
@@ -168,7 +220,7 @@ public final class BlockLuMatrix extends AbstractMatrix {
 
     private int append(int i, double value) {
         if (valueCount == values.length) {
-            int capacity = 2 * valueCount;
+            int capacity = Math.max(2 * valueCount, 4);
             rowIndices = Arrays.copyOf(rowIndices, capacity);
             values = Arrays.copyOf(values, capacity);
         }

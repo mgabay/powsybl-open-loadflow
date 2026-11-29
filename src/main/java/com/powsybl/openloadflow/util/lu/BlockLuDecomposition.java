@@ -36,10 +36,11 @@ import java.util.Objects;
  *     com.powsybl.openloadflow.lu.BlockStructure)}, e.g. the solver layout of an Open Load Flow Jacobian with the
  *     blocks of its model), those, the solver completing the pairing of unpaired columns from the pattern (or, when no
  *     completion exists, the maximum product matching below);</li>
- *     <li>otherwise, when every column has a structural diagonal entry, the diagonal: this is the case of the matrices
- *     Open Load Flow builds with its natural equation/variable pairing without giving blocks (each equation paired on
- *     the diagonal with the variable it determines, e.g. the active power balance of a bus with its voltage angle), and
- *     of the DC and admittance systems, whose numbering already pairs them;</li>
+ *     <li>otherwise, when every column has a diagonal entry that is not small relative to its column at the
+ *     decomposition, the diagonal: this is the case of the matrices Open Load Flow builds with its natural
+ *     equation/variable pairing without giving blocks (each equation paired on the diagonal with the variable it
+ *     determines, e.g. the active power balance of a bus with its voltage angle), and of the DC and admittance systems,
+ *     whose numbering already pairs them;</li>
  *     <li>otherwise, a maximum product matching of the values given to {@link BlockLuMatrix#decomposeLU()}, kept for
  *     all later updates.</li>
  * </ul>
@@ -62,6 +63,12 @@ import java.util.Objects;
 final class BlockLuDecomposition implements StructuredLuDecomposition {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(BlockLuDecomposition.class);
+
+    /**
+     * Relative magnitude below which a diagonal entry is not taken as a static pivot by the diagonal pairing, as the
+     * default pivot tolerance of KLU (1e-3).
+     */
+    private static final double DIAGONAL_PIVOT_TOLERANCE = 1e-3;
 
     /** The matrix analysed. */
     private final BlockLuMatrix matrix;
@@ -108,7 +115,7 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         valueCount = pattern.nonZeroCount();
         analysedValueCount = valueCount;
         BlockStructure blocks = matrix.getBlockStructure();
-        diagonalPairing = blocks == null && hasFullDiagonal(pattern);
+        diagonalPairing = blocks == null && hasUsableDiagonal(pattern, matrix.getValues());
         LuAnalysis givenBlocksAnalysis = blocks != null ? analyzeWithGivenBlocks(pattern, blocks) : null;
         try {
             if (givenBlocksAnalysis != null) {
@@ -162,13 +169,26 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         return exception;
     }
 
-    private static boolean hasFullDiagonal(CscPattern pattern) {
+    /**
+     * Whether pairing each column with the diagonal suits the values at the decomposition: every diagonal entry is
+     * present and its value (summed over duplicates) not small relative to the largest magnitude of the individual
+     * entries of its column. A structural diagonal with explicit zeros or tiny values (e.g. a Jacobian numbered by
+     * model, whose diagonal couples arbitrary equations and variables) would give static pivots perturbed at every
+     * factorization; the weighted matching pairs on the values instead. A NaN diagonal also fails the check (the factorization reports it).
+     */
+    private static boolean hasUsableDiagonal(CscPattern pattern, double[] values) {
         for (int j = 0; j < pattern.size(); j++) {
             boolean found = false;
-            for (int e = pattern.columnStart(j); e < pattern.columnStart(j + 1) && !found; e++) {
-                found = pattern.rowIndex(e) == j;
+            double diagonal = 0;
+            double max = 0;
+            for (int e = pattern.columnStart(j); e < pattern.columnStart(j + 1); e++) {
+                max = Math.max(max, Math.abs(values[e]));
+                if (pattern.rowIndex(e) == j) {
+                    found = true;
+                    diagonal += values[e];
+                }
             }
-            if (!found) {
+            if (!found || !(Math.abs(diagonal) > DIAGONAL_PIVOT_TOLERANCE * max)) {
                 return false;
             }
         }

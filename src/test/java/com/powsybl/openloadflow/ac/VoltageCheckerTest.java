@@ -35,6 +35,7 @@ import com.powsybl.openloadflow.sa.OpenSecurityAnalysisProvider;
 import com.powsybl.openloadflow.sensi.OpenSensitivityAnalysisProvider;
 import com.powsybl.openloadflow.test.LoadFlowAssert;
 import com.powsybl.openloadflow.test.networks.VoltageControlNetworkFactory;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import com.powsybl.security.SecurityAnalysisParameters;
 import com.powsybl.security.SecurityAnalysisRunParameters;
 import com.powsybl.sensitivity.*;
@@ -95,11 +96,12 @@ class VoltageCheckerTest {
     }
 
     /**
-     * The impedances of the floating network are exact with every solver: with the dense LU and KLU, the same indicators.
+     * The impedances of the floating network are exact with every solver: with the dense LU, KLU and the block LU, the
+     * same indicators.
      */
     @Test
     void testIndicatorsWithEverySolver() {
-        for (MatrixFactory matrixFactory : new MatrixFactory[] {new DenseMatrixFactory(), new SparseMatrixFactory()}) {
+        for (MatrixFactory matrixFactory : new MatrixFactory[] {new DenseMatrixFactory(), new SparseMatrixFactory(), new BlockLuMatrixFactory()}) {
             List<VoltageTargetCheck.IncompatibleTargetResolution> resolutions = VoltageTargetChecker
                     .findElementsToDiscardFromVoltageControl(network, new LoadFlowParameters(), matrixFactory).incompatibleTargetResolutions();
             assertEquals(2, resolutions.size());

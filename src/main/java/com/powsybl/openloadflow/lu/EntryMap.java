@@ -1,0 +1,102 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow.lu;
+
+import java.util.Arrays;
+
+/**
+ * Destination of each entry of a caller pattern in the factorization (decision D9 of the design).
+ * <p>
+ * The numeric kernel builds each block column in a dense work vector indexed by block row. Before eliminating block
+ * column {@code J}, it adds the values of the caller entries of that block column at their destination,
+ * {@code x[dest] += values[entry]}: there is no intermediate copy of the values, duplicates are summed and explicit
+ * zeros take part like any value. Padded unknowns of a 2x2 block get a unit diagonal.
+ * <p>
+ * Immutable and shareable between threads.
+ *
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+public final class EntryMap {
+
+    /** The caller pattern this map is for. */
+    final CscPattern pattern;
+
+    /** Start of the entries of each block column, {@code blockCount + 1} values. */
+    final int[] colEntryStart;
+
+    /** Caller entry index of each mapped entry, grouped by block column. */
+    final int[] entry;
+
+    /** Offset of each mapped entry in the work vector, {@code (s * s) * blockRow + s * columnInBlock + rowInBlock}. */
+    final int[] dest;
+
+    /** Start of the padded diagonal positions of each block column, {@code blockCount + 1} values. */
+    final int[] padStart;
+
+    /** Work vector offsets of the unit diagonal of the padded unknowns. */
+    final int[] padDest;
+
+    EntryMap(CscPattern pattern, int s, int blockCount, int[] slotOfColumn, int[] slotOfRow, int[] columnOfSlot) {
+        this.pattern = pattern;
+        int[] colStart = pattern.colStart;
+        int[] rowIndex = pattern.rowIndex;
+        int ss = s * s;
+        colEntryStart = new int[blockCount + 1];
+        for (int c = 0; c < pattern.n; c++) {
+            colEntryStart[slotOfColumn[c] / s + 1] += colStart[c + 1] - colStart[c];
+        }
+        for (int b = 0; b < blockCount; b++) {
+            colEntryStart[b + 1] += colEntryStart[b];
+        }
+        int nnz = pattern.nonZeroCount();
+        entry = new int[nnz];
+        dest = new int[nnz];
+        int[] fill = Arrays.copyOf(colEntryStart, blockCount);
+        // slots are visited in increasing order, so that entries are grouped by block column, then by column in the
+        // block, then in caller entry order
+        for (int slot = 0; slot < s * blockCount; slot++) {
+            int c = columnOfSlot[slot];
+            if (c < 0) {
+                continue;
+            }
+            int block = slot / s;
+            int columnInBlock = slot % s;
+            for (int e = colStart[c]; e < colStart[c + 1]; e++) {
+                int rowSlot = slotOfRow[rowIndex[e]];
+                int q = fill[block]++;
+                entry[q] = e;
+                dest[q] = ss * (rowSlot / s) + s * columnInBlock + rowSlot % s;
+            }
+        }
+        padStart = new int[blockCount + 1];
+        int padCount = 0;
+        for (int slot = 0; slot < s * blockCount; slot++) {
+            if (columnOfSlot[slot] < 0) {
+                padCount++;
+            }
+        }
+        padDest = new int[padCount];
+        int p = 0;
+        for (int b = 0; b < blockCount; b++) {
+            padStart[b] = p;
+            for (int t = 0; t < s; t++) {
+                if (columnOfSlot[s * b + t] < 0) {
+                    padDest[p++] = ss * b + s * t + t;
+                }
+            }
+        }
+        padStart[blockCount] = p;
+    }
+
+    /**
+     * Returns the caller pattern this map is for.
+     */
+    public CscPattern pattern() {
+        return pattern;
+    }
+}

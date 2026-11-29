@@ -10,7 +10,7 @@ package com.powsybl.openloadflow.lu;
 import java.util.Arrays;
 
 /**
- * Maximum product matching of columns with rows (decision D11 of the design): among the perfect matchings of the
+ * Maximum product matching of columns with rows: among the perfect matchings of the
  * free columns with the free rows on the structural entries, one maximizing the product of the matched magnitudes, so
  * that the paired (static) pivots are as large as possible relative to their columns.
  * <p>

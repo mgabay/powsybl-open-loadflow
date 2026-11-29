@@ -10,7 +10,7 @@ package com.powsybl.openloadflow.lu;
 import java.util.Arrays;
 
 /**
- * Supervariable 2-blocks for matrices given without blocks (decision D12 of the design): two items of one paired
+ * Supervariable 2-blocks for matrices given without blocks: two items of one paired
  * column each, coupled with each other and with exactly the same other items in the symmetrized pattern
  * (indistinguishable nodes of the graph, equal closed neighbourhoods), are grouped into one item of size 2. On a
  * matrix of 2x2 bus blocks given without its partition (the generic adapter path), the two unknowns of each bus are

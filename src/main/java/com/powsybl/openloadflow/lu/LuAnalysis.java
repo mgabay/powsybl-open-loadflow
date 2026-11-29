@@ -20,7 +20,7 @@ import java.util.Objects;
  *     maximum product matching when values are given; a structurally singular pattern is reported here; with
  *     {@link LuOptions#supervariables()}, indistinguishable single-column items are grouped by pairs
  *     ({@link Supervariables});</li>
- *     <li>the kernel block size {@code s} is chosen (decision D6): 2 when the items of the {@link BlockStructure}
+ *     <li>the kernel block size {@code s} is chosen: 2 when the items of the {@link BlockStructure}
  *     can be laid out as 2x2 blocks with at most {@link LuOptions#maxPaddingFraction()} padded unknowns, 1 otherwise.
  *     With {@code s = 2}, an item of size 1 is padded with a dummy unknown (unit diagonal, solution discarded), and an
  *     item of size 3 to 6 is split into consecutive 2x2 blocks, coupled with each other and kept adjacent;</li>
@@ -212,7 +212,7 @@ public final class LuAnalysis {
 
     /**
      * Analyses a pattern with values: the columns the caller did not pair are paired by a maximum product matching
-     * of the values (decision D11 of the design, generic path for matrices without a known pairing; the matching is
+     * of the values (generic path for matrices without a known pairing; the matching is
      * used even when the diagonal is structurally complete, since it may hold zeros), so that the static pivots are
      * large. The values are only read.
      *
@@ -247,10 +247,10 @@ public final class LuAnalysis {
     }
 
     /**
-     * Maps another pattern of the same order onto this analysis (decision D10 of the design), without a new analysis:
+     * Maps another pattern of the same order onto this analysis, without a new analysis:
      * the pairing, the order and the factor pattern are kept, and the factorization only needs the destination of the
      * new entries. Every entry must fall inside the block pattern of the factors: a diagonal block, or a block of
-     * {@code L} or {@code U} (fill included). This covers the value-level structure changes of Open Load Flow (C3): a
+     * {@code L} or {@code U} (fill included). This covers the value-level structure changes of Open Load Flow: a
      * bus row switching between a voltage target and a reactive power balance (its blocks are those of the active
      * power row of the same bus), a lost bus turned into an identity block, removed entries.
      * <p>

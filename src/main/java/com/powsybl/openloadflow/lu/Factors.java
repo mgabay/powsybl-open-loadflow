@@ -11,7 +11,7 @@ package com.powsybl.openloadflow.lu;
  * Numeric state of a factorization, shared by {@link LuFactorization} and its {@link NumericKernel}: factor values,
  * scale factors, work vector and the indicators of the last factorization. Arrays are allocated once, at creation.
  * <p>
- * Storage (decision D5 of the design), with {@code s} the kernel block size and blocks stored column-major:
+ * Storage, with {@code s} the kernel block size and blocks stored column-major:
  * <ul>
  *     <li>{@code lx}: the strict lower blocks of {@code L}, at {@code s * s * q} for position {@code q} of
  *     {@link Symbolic#lBlockRow};</li>

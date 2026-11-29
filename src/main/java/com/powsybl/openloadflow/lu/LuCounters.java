@@ -8,7 +8,7 @@
 package com.powsybl.openloadflow.lu;
 
 /**
- * Cumulative operation counts and durations of one {@link LuFactorization} (requirements R18 and R61), for
+ * Cumulative operation counts and durations of one {@link LuFactorization}, for
  * instrumentation. Updated by the factorization it belongs to, so it shares its thread confinement.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
@@ -131,7 +131,7 @@ public final class LuCounters {
 
     /**
      * Returns the number of singular verdicts of the static factorization, made unreliable by perturbed pivots,
-     * overruled by the threshold-pivoting fallback (the matrix was regular; decision D57). Included in
+     * overruled by the threshold-pivoting fallback (the matrix was regular). Included in
      * {@link #getFallbacks()}.
      */
     public long getRescuedSingularVerdicts() {
@@ -140,7 +140,7 @@ public final class LuCounters {
 
     /**
      * Returns the number of factorizations with perturbed pivots replaced by the threshold-pivoting fallback without
-     * the static singularity check, after repeated rescued verdicts on their entry map (decision D57). Included in
+     * the static singularity check, after repeated rescued verdicts on their entry map. Included in
      * {@link #getFallbacks()}.
      */
     public long getDirectFallbacks() {
@@ -149,7 +149,7 @@ public final class LuCounters {
 
     /**
      * Returns the number of static factorizations of finite values whose elimination overflowed, replaced by the
-     * threshold-pivoting fallback, which decided the verdict (decision D57). Included in {@link #getFallbacks()}.
+     * threshold-pivoting fallback, which decided the verdict. Included in {@link #getFallbacks()}.
      */
     public long getOverflowFallbacks() {
         return overflowFallbacks;
@@ -157,8 +157,8 @@ public final class LuCounters {
 
     /**
      * Returns the number of regular verdicts of static factorizations not trusted because the growth of the factors
-     * made their condition estimate unreliable, replaced by the threshold-pivoting fallback, which decided the verdict
-     * (decision D57). Included in {@link #getFallbacks()}.
+     * made their condition estimate unreliable, replaced by the threshold-pivoting fallback, which decided the verdict.
+     * Included in {@link #getFallbacks()}.
      */
     public long getUnreliableEstimateFallbacks() {
         return unreliableEstimateFallbacks;

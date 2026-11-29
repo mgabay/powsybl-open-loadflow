@@ -74,7 +74,7 @@ import java.util.Objects;
  *                      fallback on the whole test suite; default false); a return to the reference factorization
  *                      ({@link LuFactorization#restoreReference()}) restores the static factors
  * @param supervariables whether single-column items with the same couplings are grouped by pairs into 2x2 blocks
- *                       (decision D12 of the design, for matrices given without their blocks, such as through a
+ *                       (for matrices given without their blocks, such as through a
  *                       generic matrix adapter). Default false: the caller's items are used as given
  * @param partialChangeTolerance relative difference below which a value is considered unchanged by a partial
  *                               factorization ({@link LuFactorization#factorizePartial}): {@code |v - r| <= tolerance

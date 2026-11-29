@@ -10,7 +10,7 @@ package com.powsybl.openloadflow.lu;
 import java.util.Arrays;
 
 /**
- * Destination of each entry of a caller pattern in the factorization (decision D9 of the design).
+ * Destination of each entry of a caller pattern in the factorization.
  * <p>
  * The numeric kernel builds each block column in a dense work vector indexed by block row. Before eliminating block
  * column {@code J}, it adds the values of the caller entries of that block column at their destination,

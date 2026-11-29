@@ -8,8 +8,7 @@
 package com.powsybl.openloadflow.lu;
 
 /**
- * Scalar kernel ({@code s = 1}): left-looking sparse LU with static diagonal pivots (decisions D16 and D19-D20 of the
- * design).
+ * Scalar kernel ({@code s = 1}): left-looking sparse LU with static diagonal pivots.
  * <p>
  * For each column {@code j} in elimination order, the column of the matrix is scattered into the dense work vector,
  * then for each {@code k} of the pattern of {@code U(:, j)} in increasing order, {@code U(k, j) = x_k} (final, since all

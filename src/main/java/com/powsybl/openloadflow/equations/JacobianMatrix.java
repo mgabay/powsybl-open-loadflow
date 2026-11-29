@@ -161,22 +161,22 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     /**
      * Matrix of a mapped structure whose derivatives are not all elements of the reference matrix, in the physical
-     * numbering of the reference structure (C3), with its pattern and the element index of each entry number (the
-     * derivatives, numbered as the equations keep them, then the unit pivots of the dead slots).
+     * numbering of the reference structure (equations in slots, see below), with its pattern and the element index of
+     * each entry number (the derivatives, numbered as the equations keep them, then the unit pivots of the dead slots).
      */
     private record RemappedMatrix(Matrix matrix, int[] columnStart, int[] rows, int[] elementIndexes) {
     }
 
-    // Equations taking the place of others (C3, decomposition implementing StructuredLuDecomposition only). An equation
-    // absent from the reference structure can be mapped onto the column (slot) of a reference equation naturally
-    // paired with the same variable, if that equation is not in the current structure: the reactive power balance of a
-    // bus switched from voltage control (PV to PQ) takes the column of its voltage target, and conversely. Its
-    // derivatives are not elements of the reference matrix, but they are in the blocks that the decomposition already
-    // factorizes (those of the active power balance of the same bus): the current structure then gets a matrix of its
-    // own, in the physical numbering of the reference structure, which the decomposition of the reference structure
-    // factorizes without a new symbolic analysis (StructuredLuDecomposition.useMatrix). The same applies to any mapped
-    // structure with a derivative outside the reference matrix. With other decompositions (KLU), such structures are
-    // built and decomposed as new ones, as before.
+    // Equations taking the place of others (in slots; decomposition implementing StructuredLuDecomposition only). An
+    // equation absent from the reference structure can be mapped onto the column (slot) of a reference equation
+    // naturally paired with the same variable, if that equation is not in the current structure: the reactive power
+    // balance of a bus switched from voltage control (PV to PQ) takes the column of its voltage target, and conversely.
+    // Its derivatives are not elements of the reference matrix, but they are in the blocks that the decomposition
+    // already factorizes (those of the active power balance of the same bus): the current structure then gets a matrix
+    // of its own, in the physical numbering of the reference structure, which the decomposition of the reference
+    // structure factorizes without a new symbolic analysis (StructuredLuDecomposition.useMatrix). The same applies to
+    // any mapped structure with a derivative outside the reference matrix. With other decompositions (KLU), such
+    // structures are built and decomposed as new ones, as before.
     private RemappedMatrix remapped; // matrix of the current mapped structure when it is not the reference one, or null
 
     // the remapped matrix of the structure current when the reference factorization was captured (the base state of an
@@ -219,12 +219,12 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         // for an identical structure with the same pairing, so that solves go through the solver layout and the model
         // matrix stays available (a mapping would permute the right-hand sides and solutions as the layout does)
         SAME_ITEMS_AS_PAIRED_REFERENCE,
-        SLOT_CONFLICT, // an equation not in the reference structure has no free column to take (C3)
-        SLOT_VARIABLE_REMOVED, // the variable of the column an equation would take is not in the current structure (C3)
+        SLOT_CONFLICT, // an equation not in the reference structure has no free column (slot) to take
+        SLOT_VARIABLE_REMOVED, // the variable of the column an equation would take is not in the current structure
         UNPAIRABLE, // removed equations and variables cannot be paired on elements of the reference structure
         ELEMENT_OUTSIDE_REFERENCE, // a derivative is not an element of the reference structure (e.g. a recreated equation)
-        // C3: an equation taking a column has no derivative with respect to its variable, or a derivative falls outside the
-        // blocks factorized by the decomposition of the reference structure
+        // an equation taking a column (slot) has no derivative with respect to its variable, or a derivative falls
+        // outside the blocks factorized by the decomposition of the reference structure
         OUTSIDE_ANALYSIS,
     }
 
@@ -238,7 +238,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
         private final long[] pairedRowKeys; // key of the variable naturally paired with the equation of each column, or JacobianReferenceLayout.NO_KEY
 
-        private final long[] slotRowKeys; // key of the variable of the slot the equation of each column can take (C3), or JacobianReferenceLayout.NO_KEY
+        private final long[] slotRowKeys; // key of the variable of the slot the equation of each column can take, or JacobianReferenceLayout.NO_KEY
 
         private final long[] rowKeys;
 
@@ -748,8 +748,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     /**
      * Type of the variable whose slot an equation of the given type and absent from the reference structure can take,
-     * with the same element (see {@link StructuredLuDecomposition} and C3 in this class): the variable it determines,
-     * as for {@link #getPairedVariableType}, which it defaults to. Only used with a structured decomposition.
+     * with the same element (see {@link StructuredLuDecomposition} and the equations in slots in this class): the
+     * variable it determines, as for {@link #getPairedVariableType}, which it defaults to. Only used with a structured
+     * decomposition.
      *
      * @return the variable type, or null if none
      */
@@ -904,7 +905,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     /**
      * Gives each equation absent from the reference structure (column mapped to -1) the slot of the reference
-     * equation naturally paired with the same variable (C3), if that slot is free: its equation not in the current
+     * equation naturally paired with the same variable, if that slot is free: its equation not in the current
      * structure, and no other equation taking it. The variable of the slot must be in the current structure.
      *
      * @param aliasedColumns receives the physical column of each equation given a slot
@@ -939,7 +940,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     /**
      * Builds the matrix of the current structure in the physical numbering of the reference structure, with its own
      * pattern (the derivatives of the current structure and the unit pivots of the dead slots), and makes the
-     * structured decomposition of the reference structure factorize it without a new symbolic analysis (C3). The
+     * structured decomposition of the reference structure factorize it without a new symbolic analysis. The
      * equations keep the number of each of their derivatives, mapped to its element of the new matrix.
      *
      * @param deadPairRows the physical row paired with each dead column
@@ -1268,7 +1269,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     /**
      * With a {@link StructuredLuDecomposition}, factorizes the current values as the reference of the factorizations
-     * after a change of values and zeros (contingencies), which are then partial (design decision D52): the
+     * after a change of values and zeros (contingencies), which are then partial: the
      * derivatives are evaluated and factorized now if the structure has not changed, otherwise at the next update.
      * Other decompositions are not affected.
      */
@@ -1546,7 +1547,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     /**
      * Solves {@code A^T X = B} (the system of {@link #solveTransposed(DenseMatrix)}) for sparse right-hand sides indexed
-     * by equation column and returns the requested rows (variables) of the solutions only (design decision D55):
+     * by equation column and returns the requested rows (variables) of the solutions only:
      * only the parts of the factors on the paths from the non-zeros and from the requested rows are used. The returned
      * values are bitwise those of {@link #solveTransposed(DenseMatrix)}.
      *

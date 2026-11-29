@@ -232,14 +232,21 @@ class JacobianMatrixReuseFuzzTest {
      */
     private static Stream<Arguments> cases() {
         return Stream.of(
-                withSeeds(3, 14, "dense", false, 150, false),
-                withSeeds(3, 14, "sparse", false, 150, false),
-                withSeeds(1, 118, "sparse", true, 75, false),
-                withSeeds(6, 14, "dense", false, 150, true),
-                withSeeds(6, 14, "sparse", true, 150, true),
-                withSeeds(6, 14, "sparse", false, 150, true),
-                withSeeds(1, 118, "sparse", false, 75, true),
-                withSeeds(2, 118, "sparse", true, 75, true))
+                withSeeds(3, 14, "dense", false, 150, false, false),
+                withSeeds(3, 14, "sparse", false, 150, false, false),
+                withSeeds(1, 118, "sparse", true, 75, false, false),
+                withSeeds(6, 14, "dense", false, 150, true, false),
+                withSeeds(6, 14, "sparse", true, 150, true, false),
+                withSeeds(6, 14, "sparse", false, 150, true, false),
+                withSeeds(1, 118, "sparse", false, 75, true, false),
+                withSeeds(2, 118, "sparse", true, 75, true, false),
+                // with the natural pairing: the reference structure is the solver matrix of its layout
+                withSeeds(3, 14, "dense", false, 150, false, true),
+                withSeeds(3, 14, "sparse", true, 150, false, true),
+                withSeeds(6, 14, "dense", false, 150, true, true),
+                withSeeds(6, 14, "sparse", true, 150, true, true),
+                withSeeds(6, 14, "sparse", false, 150, true, true),
+                withSeeds(2, 118, "sparse", false, 75, true, true))
                 .flatMap(s -> s);
     }
 
@@ -409,9 +416,10 @@ class JacobianMatrixReuseFuzzTest {
         return outcome instanceof double[] ? "solution" : outcome;
     }
 
-    @ParameterizedTest(name = "ieee{0} {1} vectorized={2} steps={3} preserveStructure={4} seed={5}")
+    @ParameterizedTest(name = "ieee{0} {1} vectorized={2} steps={3} preserveStructure={4} naturalPairing={5} seed={6}")
     @MethodSource("cases")
-    void testRandomChanges(int busCount, String factoryName, boolean vectorized, int steps, boolean preserveStructure, long seed) {
+    void testRandomChanges(int busCount, String factoryName, boolean vectorized, int steps, boolean preserveStructure, boolean naturalPairing,
+                           long seed) {
         Supplier<MatrixFactory> factory = "dense".equals(factoryName) ? DenseMatrixFactory::new : SparseMatrixFactory::new;
         LfNetwork network = Networks.load(createNetwork(busCount), new FirstSlackBusSelector()).getFirst();
         EquationSystem<AcVariableType, AcEquationType> equationSystem = vectorized
@@ -424,10 +432,11 @@ class JacobianMatrixReuseFuzzTest {
         CountingMatrixFactory noReuseMatrixFactory = new CountingMatrixFactory(factory.get());
 
         // a mapped structure is solved like the structure itself with a dense LU decomposition (partial pivoting on the
-        // same values in the same relative order), not with KLU
-        boolean exact = !preserveStructure || "dense".equals(factoryName);
+        // same values in the same relative order), not with KLU. With the natural pairing, the LU decomposition gets the
+        // rows and columns in another order than the oracle, which changes rounding errors whatever the LU decomposition
+        boolean exact = !naturalPairing && (!preserveStructure || "dense".equals(factoryName));
         int mappedSteps = 0;
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, preserveStructure);
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, naturalPairing, preserveStructure);
              JacobianMatrix<AcVariableType, AcEquationType> noReuse = new OracleJacobianMatrix<>(equationSystem, noReuseMatrixFactory)) {
             for (int step = 0; step < steps; step++) {
                 int changeCount = random.nextInt(3); // 0 to 2 topology changes, none: values only

@@ -317,7 +317,7 @@ class JacobianMatrixStructurePreservationTest {
                 List.of(network.getBusById("VL13_0"), network.getBusById("VL14_0")));
         LfBranch meshedLine = network.getBranchById("L1-2-1");
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, false, true)) {
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
             matrixFactory.assertCounts(1, 0, 0);
             Matrix baseMatrix = j.getMatrix();
@@ -369,7 +369,7 @@ class JacobianMatrixStructurePreservationTest {
         EquationSystem<AcVariableType, AcEquationType> equationSystem = createEquationSystem(network, vectorized);
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, false, true)) {
             j.solve(createRhs(equationSystem.getIndex().getColumnCount()));
             Layout reference = Layout.of(equationSystem);
             int size = equationSystem.getIndex().getColumnCount();
@@ -408,7 +408,7 @@ class JacobianMatrixStructurePreservationTest {
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(new DenseMatrixFactory());
         LfBus bus12 = network.getBusById("VL12_0");
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, false, true) {
             @Override
             protected AcVariableType getPairedVariableType(AcEquationType equationType) {
                 if (!withPreference) {
@@ -453,7 +453,7 @@ class JacobianMatrixStructurePreservationTest {
         EquationSystem<AcVariableType, AcEquationType> equationSystem = createEquationSystem(network, true);
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, false, true)) {
             int size = equationSystem.getIndex().getColumnCount();
             j.solve(createRhs(size));
             setDisabled(network, List.of("L7-8-1"), List.of(network.getBusById("VL8_0")), true);
@@ -485,7 +485,7 @@ class JacobianMatrixStructurePreservationTest {
         LfNetwork network = Networks.load(IeeeCdfNetworkFactory.create14(), new FirstSlackBusSelector()).getFirst();
         EquationSystem<AcVariableType, AcEquationType> equationSystem = createEquationSystem(network, false);
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, factory(factoryName).get(), true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, factory(factoryName).get(), true, false, true)) {
             j.solve(createRhs(equationSystem.getIndex().getColumnCount()));
             setDisabled(network, List.of("L7-8-1"), List.of(network.getBusById("VL8_0")), true);
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
@@ -538,7 +538,7 @@ class JacobianMatrixStructurePreservationTest {
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
         LfBus bus6 = network.getBusById("VL6_0");
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, false, true)) {
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
             bus6.setGeneratorVoltageControlEnabledAndRecomputeTargetQ(false);
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
@@ -611,7 +611,7 @@ class JacobianMatrixStructurePreservationTest {
         t10.setActive(false);
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, false, true)) {
             assertSolution(j, new double[] {2, 4}, new double[] {1, 1});
             // second equation on x0 instead of x2: same equations, new variable, and another pattern as x0 comes
             // first (a structure with the same pattern would be identical, and its matrix reused, see
@@ -640,7 +640,7 @@ class JacobianMatrixStructurePreservationTest {
         var e1 = s.equationSystem.createEquation(1, AcEquationType.BUS_TARGET_V).addTerm(s.term(s.x1, 4));
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, false, true)) {
             assertSolution(j, new double[] {2, 4}, new double[] {0.5, 1});
             // e1 removed, x1 still used by e0
             e1.setActive(false);
@@ -656,7 +656,7 @@ class JacobianMatrixStructurePreservationTest {
 
         // the reference structure is not square (the first one), a later square structure is not mapped
         e1.setActive(false);
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, false, true)) {
             assertNotNull(j.getMatrix());
             e0.setActive(false);
             e1.setActive(true);
@@ -679,7 +679,7 @@ class JacobianMatrixStructurePreservationTest {
         var e1 = s.equationSystem.createEquation(1, AcEquationType.BUS_TARGET_V).addTerm(s.term(s.x1, 4));
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, false, true)) {
             assertSolution(j, new double[] {2, 4}, new double[] {0.5, 1});
             // e1 (only on x1) and x0 (only in e0) removed: e0 = x1
             e1.setActive(false);
@@ -709,7 +709,7 @@ class JacobianMatrixStructurePreservationTest {
         s.equationSystem.createEquation(2, AcEquationType.BUS_TARGET_V).addTerm(s.term(s.x2, 8)).addTerm(t21);
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, false, true)) {
             assertSolution(j, new double[] {3, 4, 9}, new double[] {1, 1, 1});
             Layout reference = Layout.of(s.equationSystem);
             // e2 keeps x1 in the structure: remove its x1 term too
@@ -742,7 +742,7 @@ class JacobianMatrixStructurePreservationTest {
         s.equationSystem.createEquation(1, AcEquationType.DISTR_Q).addTerm(s.term(s.x1, 4));
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, false, true)) {
             assertSolution(j, new double[] {3, 4}, new double[] {1, 1});
 
             // recreated with a subset of its derivatives: mapped
@@ -789,7 +789,7 @@ class JacobianMatrixStructurePreservationTest {
         var e1 = s.equationSystem.createEquation(1, AcEquationType.BUS_TARGET_V).addTerm(s.x1.createTerm());
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(factory(factoryName).get());
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(s.equationSystem, matrixFactory, true, false, true)) {
             j.solve(new double[] {2, 3});
             matrixFactory.assertCounts(1, 0, 0);
 
@@ -829,7 +829,7 @@ class JacobianMatrixStructurePreservationTest {
         List<String> otherLostBranches = List.of("L6-12-1", "L12-13-1");
         List<LfBus> otherLostBuses = List.of(network.getBusById("VL12_0"));
 
-        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, true)) {
+        try (JacobianMatrix<AcVariableType, AcEquationType> j = new JacobianMatrix<>(equationSystem, matrixFactory, true, false, true)) {
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());
             setDisabled(network, lostBranches, lostBuses, true);
             assertSameAsFullDecomposition(j, equationSystem, factory(factoryName).get());

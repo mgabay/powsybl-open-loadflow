@@ -44,18 +44,30 @@ public class AcJacobianMatrix extends JacobianMatrix<AcVariableType, AcEquationT
     };
 
     /**
+     * @param naturalPairing see {@link JacobianMatrix#JacobianMatrix(EquationSystem, MatrixFactory, boolean, boolean, boolean)}
      * @param preserveStructure whether the matrix preserves its structure, see
-     *                          {@link JacobianMatrix#JacobianMatrix(EquationSystem, MatrixFactory, boolean, boolean)}
+     *                          {@link JacobianMatrix#JacobianMatrix(EquationSystem, MatrixFactory, boolean, boolean, boolean)}
      */
     public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
-                            LfNetwork network, boolean preserveStructure) {
-        super(equationSystem, matrixFactory, true, preserveStructure);
+                            LfNetwork network, boolean naturalPairing, boolean preserveStructure) {
+        super(equationSystem, matrixFactory, true, naturalPairing, preserveStructure);
         this.network = Objects.requireNonNull(network);
         network.addListener(networkListener);
     }
 
     /**
-     * Creates a Jacobian matrix that does not preserve its structure, kept for API compatibility.
+     * An AC Jacobian matrix that does not preserve its structure.
+     *
+     * @param naturalPairing see {@link JacobianMatrix#JacobianMatrix(EquationSystem, MatrixFactory, boolean, boolean, boolean)}
+     */
+    public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
+                            LfNetwork network, boolean naturalPairing) {
+        this(equationSystem, matrixFactory, network, naturalPairing, false);
+    }
+
+    /**
+     * An AC Jacobian matrix without natural pairing, that does not preserve its structure: the LU decomposition gets the
+     * Jacobian in model numbering.
      */
     public AcJacobianMatrix(EquationSystem<AcVariableType, AcEquationType> equationSystem, MatrixFactory matrixFactory,
                             LfNetwork network) {

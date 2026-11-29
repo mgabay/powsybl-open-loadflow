@@ -186,6 +186,11 @@ class OpenSecurityAnalysisJacobianStructurePreservationScenariosTest {
                 .setActions(scenario.actions())
                 .setMonitors(List.of(new StateMonitor(ContingencyContext.all(), branchIds, voltageLevelIds, Collections.emptySet())));
         JacobianStructurePreservationTestUtil.setPreserveJacobianStructure(parameters.getLoadFlowParameters(), preserveJacobianStructure);
+        // the natural pairing explicitly enabled: in AUTO mode, it would depend on the matrix factory class, which differs
+        // between the counting runs (CountingMatrixFactory, wrapping a dense factory) and the other ones (DenseMatrixFactory),
+        // whose results are compared exactly
+        parameters.getLoadFlowParameters().getExtension(OpenLoadFlowParameters.class)
+                .setJacobianNaturalPairing(OpenLoadFlowParameters.JacobianNaturalPairingMode.ENABLED);
         return new OpenSecurityAnalysisProvider(matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>())
                 .run(network, network.getVariantManager().getWorkingVariantId(), n -> contingencies, runParameters)
                 .join()

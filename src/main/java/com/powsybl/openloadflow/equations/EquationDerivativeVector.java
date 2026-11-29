@@ -24,6 +24,7 @@ class EquationDerivativeVector {
     protected final int[] rows;
     protected final int[] termElementNum;
     protected final double[] values;
+    protected final boolean[] active;
     private final double[][] termDerValues;
 
     EquationDerivativeVector(List<EquationDerivativeElement<?>> elements, EquationArray<?, ?> equationArray) {
@@ -42,6 +43,7 @@ class EquationDerivativeVector {
         rows = new int[size];
         termElementNum = new int[size];
         values = new double[size];
+        active = new boolean[size];
         termDerValues = new double[size][];
         int[] localIndexes = new int[size];
         for (int i = 0; i < size; i++) {
@@ -72,7 +74,8 @@ class EquationDerivativeVector {
             var termArray = termArrays.get(termArrayNum);
 
             // skip inactive terms and get term derivative value
-            if (termArray.isTermActive(termNum)) {
+            active[i] = termArray.isTermActive(termNum);
+            if (active[i]) {
                 // add value (!!! we can have multiple terms contributing to same matrix element)
                 values[i] = termDerValues[i][termElementNum[i]];
             } else {

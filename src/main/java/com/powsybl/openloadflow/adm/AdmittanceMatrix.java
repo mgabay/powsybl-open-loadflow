@@ -38,7 +38,9 @@ public class AdmittanceMatrix implements AutoCloseable {
 
     public static AdmittanceMatrix create(AdmittanceEquationSystem ySystem, MatrixFactory matrixFactory) {
         Objects.requireNonNull(matrixFactory);
-        try (var j = new JacobianMatrix<>(ySystem.getEquationSystem(), matrixFactory)) {
+        // the admittance matrix is only read through getMatrix() (it is not decomposed through the Jacobian matrix):
+        // no natural pairing, whose solver layout would be computed for nothing
+        try (var j = new JacobianMatrix<>(ySystem.getEquationSystem(), matrixFactory, true, false)) {
             j.checkSquare();
             return new AdmittanceMatrix(ySystem.getEquationSystem(), j.getMatrix());
         }

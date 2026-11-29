@@ -422,6 +422,8 @@ This technical parameter avoids full LU decompositions of the Jacobian matrix (s
 
 The Jacobian matrix then keeps the structure of a reference state: the converged base case in security and sensitivity analyses, otherwise the first structure of the computation. When the equations and variables to solve are a subset of the reference ones, the matrix keeps the layout of the reference structure: each removed equation is paired with a removed variable (preferably of the same bus: active power balance with voltage angle, reactive power balance or voltage target with voltage magnitude) through a unit term, all the other terms of the removed equations and variables being zero. The LU decomposition of the reference structure is then numerically re-factorized, reusing its symbolic analysis. Results are the same up to rounding errors.
 
+With the natural pairing (see [`jacobianNaturalPairing`](#jacobiannaturalpairing)), the reference structure is the permuted Jacobian given to the LU decomposition: the pairs of the reference state whose equation and variable are both left stay on the diagonal, removed equations are paired on the diagonal with the removed variables they were paired with, and the pairing is not computed again for the structures mapped onto the reference one.
+
 The structure is not preserved when an equation or a variable is added compared to the reference state (for instance a PV bus switching to PQ because of its reactive limits), when a derivative is not a term of the reference structure, or when the removed equations and variables cannot be paired: the matrix and its LU decomposition are then built from scratch, as when this parameter is disabled.
 
 The default value is `false`.
@@ -710,6 +712,37 @@ AC load flow solver engine. Currently, it can be one of:
 - `FAST_DECOUPLED` solves the load flow equation system decoupling angles from magnitudes and active from reactive power. For more information see [`Fast-Decoupled Algorithm`](../detailed_models_description/equations.md#fast-decoupled-algorithm).
 
 The default value is `NEWTON_RAPHSON`.
+
+(param-lf-jacobian-natural-pairing)=
+#### jacobianNaturalPairing
+Whether the Jacobian matrix is given to the LU decomposition permuted so that each equation lies on the diagonal with the variable it naturally
+determines (see [Equation system solving](loadflow.md#equation-system-solving)). This makes the solves of a sparse LU more accurate without
+changing the equation system nor its solution. It can be one of:
+- `AUTO`: the Jacobian of AC load flows (balanced or asymmetrical, and so of AC security and sensitivity analyses) is permuted when the LU
+  decomposition is sparse (KLU). The other linear systems are left in model numbering: the dense LU chooses its pivots by value (partial pivoting),
+  so the order of the rows and columns does not matter to it; the model numbering of DC systems already puts most natural pairs on the diagonal,
+  so that the small accuracy gain would not pay for the permutation of the right-hand side and of the solution at each solve; the voltage
+  initializers solve their linear system once; and the Newton-Krylov solver factorizes the Jacobian itself (only the solves of its incremental
+  outer loops would be permuted, at the cost of a second copy of the Jacobian updated at each iteration);
+- `ENABLED`: the Jacobian of AC and DC load flows (and so of security and sensitivity analyses) and of the voltage initializers is permuted,
+  whatever the LU decomposition and the AC solver;
+- `DISABLED`: the Jacobian is decomposed in the order of its equations and variables.
+
+The fast decoupled solver never permutes its own matrices.
+
+The default value is `AUTO`.
+
+(param-lf-asymmetrical-value-based-sequence-pairing)=
+#### asymmetricalValueBasedSequencePairing
+How the natural pairing (see [`jacobianNaturalPairing`](#jacobiannaturalpairing)) orients the pairs of the zero and negative sequence current
+balances of a bus with the sequence voltage of the same bus, in an [asymmetrical](#asymmetrical) load flow. If `false`, the real part of the
+current balance is paired with the voltage angle and the imaginary part with the voltage magnitude, which follows the dominant derivatives at the
+initial state (sequence angles 0). If `true`, the orientation is chosen from the Jacobian values each time the pairing is computed: the diagonal
+of the 2x2 block with the larger product of derivatives. The dominant derivatives turn with the sequence voltage angles, so this helps when the
+pairing is computed again at a state where these angles have rotated, i.e. after a change of the equation system structure during the solve;
+an asymmetrical load flow without such a change computes the pairing once, at the initial state, where both orientations are the same. The
+pairing only gives the linear solver its starting pivots: the solution is the same either way.
+The default value is `false`.
 
 ### TransformerVoltageControl
 (param-lf-generator-voltage-control-min-nominal-voltage)=

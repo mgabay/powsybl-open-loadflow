@@ -43,6 +43,8 @@ public class EquationSystem<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private final EquationSystemIndex<V, E> index;
 
+    private EquationVariablePairing<V, E> variablePairing;
+
     public EquationSystem(Class<E> equationClass, LfElementContainer elementContainer) {
         this(equationClass, elementContainer, new VariableSet<>());
     }
@@ -60,6 +62,24 @@ public class EquationSystem<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     public Variable<V> getVariable(int elementNum, V type) {
         return variableSet.getVariable(elementNum, type);
+    }
+
+    /**
+     * Get the natural equation/variable pairing provided by the creator of this equation system, see
+     * {@link EquationVariablePairing}.
+     *
+     * @return the pairing, or null if the creator provides none (the structural pairing still applies)
+     */
+    EquationVariablePairing<V, E> getVariablePairing() {
+        return variablePairing;
+    }
+
+    /**
+     * Set the natural equation/variable pairing of this equation system. It is only a hint for the linear solver
+     * layout and never changes the solution. It is taken into account at the next structure change.
+     */
+    public void setVariablePairing(EquationVariablePairing<V, E> variablePairing) {
+        this.variablePairing = variablePairing;
     }
 
     public StateVector getStateVector() {

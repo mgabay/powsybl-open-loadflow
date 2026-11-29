@@ -148,7 +148,7 @@ class AcJacobianMatrixStructurePreservationTest {
         CountingMatrixFactory matrixFactory = new CountingMatrixFactory(new DenseMatrixFactory());
         int bus12 = network.getBusById("VL12_0").getNum();
 
-        try (AcJacobianMatrix j = new AcJacobianMatrix(equationSystem, matrixFactory, network, true)) {
+        try (AcJacobianMatrix j = new AcJacobianMatrix(equationSystem, matrixFactory, network, false, true)) {
             j.solve(new double[equationSystem.getIndex().getColumnCount()]);
             int pColumn = equationSystem.getEquation(bus12, AcEquationType.BUS_TARGET_P).orElseThrow().getColumn();
             int qColumn = equationSystem.getEquation(bus12, AcEquationType.BUS_TARGET_Q).orElseThrow().getColumn();

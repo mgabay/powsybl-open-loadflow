@@ -18,6 +18,7 @@ import com.powsybl.openloadflow.lu.LuAnalysis;
 import com.powsybl.openloadflow.lu.LuException;
 import com.powsybl.openloadflow.lu.LuFactorization;
 import com.powsybl.openloadflow.lu.PatternOutsideAnalysisException;
+import com.powsybl.openloadflow.lu.StructurallySingularException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,7 +33,8 @@ import java.util.Objects;
  * <ul>
  *     <li>when the matrix comes with its pairing and blocks ({@link BlockLuMatrixFactory#create(int[], int[], double[],
  *     com.powsybl.openloadflow.lu.BlockStructure)}, e.g. the solver layout of an Open Load Flow Jacobian with the
- *     blocks of its model), those, the solver completing the pairing of unpaired columns from the pattern;</li>
+ *     blocks of its model), those, the solver completing the pairing of unpaired columns from the pattern (or, when no
+ *     completion exists, the maximum product matching below);</li>
  *     <li>otherwise, when every column has a structural diagonal entry, the diagonal: this is the case of the matrices
  *     Open Load Flow builds with its natural equation/variable pairing without giving blocks (each equation paired on
  *     the diagonal with the variable it determines, e.g. the active power balance of a bus with its voltage angle), and
@@ -101,10 +103,10 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         analysedValueCount = valueCount;
         BlockStructure blocks = matrix.getBlockStructure();
         diagonalPairing = blocks == null && hasFullDiagonal(pattern);
+        LuAnalysis givenBlocksAnalysis = blocks != null ? analyzeWithGivenBlocks(pattern, blocks) : null;
         try {
-            if (blocks != null) {
-                // pairing and blocks known by the creator of the matrix (model blocks): no grouping of its own
-                analysis = LuAnalysis.analyze(pattern, blocks, matrix.getOptions().toBuilder().supervariables(false).build());
+            if (givenBlocksAnalysis != null) {
+                analysis = givenBlocksAnalysis;
             } else if (diagonalPairing) {
                 int[] identity = new int[pattern.size()];
                 Arrays.setAll(identity, k -> k);
@@ -126,16 +128,26 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         }
         if (LOGGER.isDebugEnabled()) {
             LOGGER.debug("Block LU decomposition of a matrix of order {} with {} entries ({} pairing, kernel blocks {}x{}, {} blocks, {} factor blocks) done in {} us",
-                    pattern.size(), valueCount, pairingName(blocks), analysis.kernelBlockSize(),
+                    pattern.size(), valueCount, givenBlocksAnalysis != null ? "given" : diagonalPairing ? "diagonal" : "weighted matching", analysis.kernelBlockSize(),
                     analysis.kernelBlockSize(), analysis.blockCount(), analysis.factorBlockCount(), (System.nanoTime() - start) / 1000);
         }
     }
 
-    private String pairingName(BlockStructure blocks) {
-        if (blocks != null) {
-            return "given";
+    /**
+     * Analysis with the pairing and blocks known by the creator of the matrix (model blocks), without grouping of its
+     * own. The solver completes a partial pairing from the pattern, keeping the given pairs; when no completion
+     * exists although the pattern has a perfect matching (a partial pairing that blocks it), the generic path of the
+     * adapter pairs the whole matrix from its values instead.
+     *
+     * @return the analysis, or null if the given pairing cannot be completed
+     */
+    private LuAnalysis analyzeWithGivenBlocks(CscPattern pattern, BlockStructure blocks) {
+        try {
+            return LuAnalysis.analyze(pattern, blocks, matrix.getOptions().toBuilder().supervariables(false).build());
+        } catch (StructurallySingularException e) {
+            LOGGER.debug("Given pairing of a matrix of order {} cannot be completed ({}): paired from its values", pattern.size(), e.getMessage());
+            return null;
         }
-        return diagonalPairing ? "diagonal" : "weighted matching";
     }
 
     private static MatrixException toMatrixException(LuException e) {

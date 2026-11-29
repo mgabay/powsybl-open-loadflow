@@ -49,6 +49,7 @@ final class Block1Kernel implements NumericKernel {
         double maxL = 0;
         double acc = 0;
         f.perturbed = 0;
+        f.perturbations.clear();
         for (int j = 0; j < nb; j++) {
             for (int q = colEntryStart[j]; q < colEntryStart[j + 1]; q++) {
                 x[dest[q]] += values[entry[q]];
@@ -82,6 +83,7 @@ final class Block1Kernel implements NumericKernel {
                     return Factors.TINY_PIVOT;
                 }
                 final double perturbedPivot = (pivot < 0 ? -perturbationThreshold : perturbationThreshold) / scale;
+                f.recordPerturbation(j, j, perturbedPivot - pivot);
                 f.perturbed++;
                 pivot = perturbedPivot;
             }

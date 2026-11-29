@@ -61,6 +61,12 @@ final class Factors {
     /** Dense work vector of the left-looking kernel, all zero between factorizations. */
     final double[] work;
 
+    /**
+     * Perturbed pivots of the last factorization as entry modifications {@code M = A + delta e_row e_col^T} (slot
+     * numbering), recorded up to {@link LowRankCorrection#MAX_RANK}.
+     */
+    final LowRankCorrection perturbations;
+
     // indicators of the last factorization, scaled
 
     double minPivot;
@@ -88,6 +94,17 @@ final class Factors {
         colMaxScaled = new double[s * nb];
         colMaxU = new double[s * nb];
         work = new double[ss * nb];
+        perturbations = new LowRankCorrection(s * nb);
+    }
+
+    /**
+     * Records a perturbed pivot: the pivot entry (row and column slots) changed by {@code delta}. Only the first
+     * {@link LowRankCorrection#MAX_RANK} are kept; {@link #perturbed} counts them all.
+     */
+    void recordPerturbation(int rowSlot, int colSlot, double delta) {
+        if (perturbed < LowRankCorrection.MAX_RANK) {
+            perturbations.add(rowSlot, colSlot, delta);
+        }
     }
 
     /**

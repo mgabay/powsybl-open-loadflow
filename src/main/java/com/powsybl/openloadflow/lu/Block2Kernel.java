@@ -59,6 +59,7 @@ final class Block2Kernel implements NumericKernel {
         int swaps = 0;
         double acc = 0;
         f.perturbed = 0;
+        f.perturbations.clear();
         for (int j = 0; j < nb; j++) {
             for (int q = colEntryStart[j]; q < colEntryStart[j + 1]; q++) {
                 x[dest[q]] += values[entry[q]];
@@ -132,6 +133,7 @@ final class Block2Kernel implements NumericKernel {
                     return Factors.TINY_PIVOT;
                 }
                 final double perturbedA = (a < 0 ? -perturbationThreshold : perturbationThreshold) / scaleA;
+                f.recordPerturbation(2 * j + p, 2 * j, perturbedA - a);
                 f.perturbed++;
                 a = perturbedA;
             }
@@ -148,7 +150,9 @@ final class Block2Kernel implements NumericKernel {
                     f.failedBlock = j;
                     return Factors.TINY_PIVOT;
                 }
+                // with m and b fixed, changing u changes the (q, 1) entry of D_j by the same amount
                 final double perturbedU = (u < 0 ? -perturbationThreshold : perturbationThreshold) / scaleU;
+                f.recordPerturbation(2 * j + q, 2 * j + 1, perturbedU - u);
                 f.perturbed++;
                 u = perturbedU;
             }

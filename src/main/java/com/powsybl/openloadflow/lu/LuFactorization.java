@@ -259,7 +259,9 @@ public final class LuFactorization implements AutoCloseable {
      * computing them costs about 40% of a refactorization), unless a pivot then looks tiny. They steer the pivot choice
      * inside the 2x2 blocks and the indicators, so the factors and solutions of given values are bitwise those of the
      * same sequence of factorizations since the last scaling, not of the values alone (a bounded, documented exception
-     * to a literal reading of requirement R17, decision 16): accuracy and singularity verdict do not depend on that history.
+     * to a literal reading of requirement R17, decision 16): the accuracy target of the solves and the verdicts of
+     * exactly singular and of well-conditioned matrices do not depend on that history (a matrix with a condition
+     * number near the singularity threshold may be checked in one history and not in another).
      * The scaling restarts from the values of the reference at {@link #factorizeReference} and at
      * {@link #restoreReference()}, from the current values at a new map, in a new factorization, after a failed
      * factorization and when a pivot looks tiny with the reused factors, so that the results of an analysis (reference,
@@ -533,10 +535,11 @@ public final class LuFactorization implements AutoCloseable {
     /**
      * Verdict of the threshold-pivoting fallback in place: singular if the refinement of the solves of its condition
      * estimate does not converge, or if the estimate exceeds the singularity threshold. Refinement converges when
-     * {@code cond x growth x eps} is well below 1, with a growth bounded per step by {@code 1 + 1 / threshold}: a failure
-     * means a condition number far above the threshold, and the estimate from unconverged solves is then a gross
-     * underestimate (matrices singular to rounding, dense condition numbers 1.5e16 to 4e17, got estimates of 4e10 to
-     * 1e12).
+     * {@code cond x growth x n x eps} is below about 1 (Skeel; Higham, chapter 12), with a growth bounded per step by
+     * {@code 1 + 1 / threshold}: a failure means a condition number of about {@code 1 / (growth n eps)} or more, far
+     * above the threshold, and the estimate from unconverged solves cannot be trusted. This relies on the singularity
+     * threshold ({@link LuOptions#singularConditionThreshold()}) being at most about the reciprocal of
+     * {@value #REFINEMENT_FAILURE}, the backward error refinement must reach.
      *
      * @throws SingularMatrixException if the matrix is singular
      */

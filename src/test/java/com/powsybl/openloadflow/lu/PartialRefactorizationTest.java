@@ -251,6 +251,9 @@ class PartialRefactorizationTest {
                     int[] missing = {2 * (firstIsEarlier ? branch[1] : branch[0])};
                     IllegalStateException e = assertThrows(IllegalStateException.class, () -> f.factorizePartial(a.entryMap(), values, missing, 1));
                     assertTrue(e.getMessage().contains("misses"), e.getMessage());
+                    // the rejected call left the current factorization valid
+                    assertEquals(FactorizationReport.Kind.PARTIAL, f.report().kind());
+                    assertAccurate(f, branchChange(base.dense, branch[0], branch[1], 0.3), "after a rejected change set");
                 } else {
                     // without STRICT the set is not used: the comparison finds the changes anyway
                     f.factorizePartial(a.entryMap(), values, new int[] {0}, 1);
@@ -323,9 +326,14 @@ class PartialRefactorizationTest {
             for (int k = 0; k < failures.length; k++) {
                 f.factorizePartial(map, contingency, null, 0);
                 failures[k].run();
-                // no valid factorization after the failure
-                double[] b = new double[base.dense.length];
-                assertThrows(IllegalStateException.class, () -> f.solve(b), "failure " + k);
+                if (k < 2) {
+                    // no valid factorization after a failed factorization
+                    double[] b = new double[base.dense.length];
+                    assertThrows(IllegalStateException.class, () -> f.solve(b), "failure " + k);
+                } else {
+                    // a rejected change set is detected before any change: the previous factorization is still valid
+                    assertAccurate(f, branchChange(base.dense, branch[0], branch[1], 0.4), "after a rejected change set");
+                }
                 // back to the reference, bitwise, by a partial factorization of its values or by a restore
                 if (k % 2 == 0) {
                     f.restoreReference();
@@ -551,6 +559,49 @@ class PartialRefactorizationTest {
                 bp[j + 1] = q;
             }
             return new Jacobians(bp, bi, bx);
+        }
+    }
+
+    /**
+     * A change set holding exactly the column of the changed entry is accepted when the entry lies above the diagonal
+     * blocks, in the row of an earlier block (found by the adversarial review of phase 1: the verification asked for
+     * the block of its row).
+     */
+    @Test
+    void exactChangeSetOfAnUpperEntryIsAccepted() {
+        // [[4, 1], [1, 3]], identity pairing, scalar kernel: two blocks
+        CscPattern pattern = new CscPattern(2, new int[] {0, 2, 4}, new int[] {0, 1, 0, 1});
+        LuOptions options = LuOptions.builder()
+                .kernel(LuOptions.KernelSelection.SCALAR)
+                .accuracyPolicy(LuOptions.AccuracyPolicy.STRICT)
+                .build();
+        LuAnalysis analysis = LuAnalysis.analyze(pattern, BlockStructure.of(new int[] {0, 1}, new int[] {0, 1}), options);
+        double[] reference = {4, 1, 1, 3};
+        try (LuFactorization f = analysis.newFactorization()) {
+            f.factorizeReference(analysis.entryMap(), reference);
+            // the entry in the row of the first block and the column of the second block
+            int row = analysis.rowOfSlot[0];
+            int column = analysis.columnOfSlot[1];
+            double[] values = reference.clone();
+            int changedEntry = -1;
+            for (int e = pattern.colStart[column]; e < pattern.colStart[column + 1]; e++) {
+                if (pattern.rowIndex[e] == row) {
+                    changedEntry = e;
+                }
+            }
+            values[changedEntry] = 2;
+            // only this column has changed entries
+            int[] changedColumns = {column};
+            assertDoesNotThrow(() -> f.factorizePartial(analysis.entryMap(), values, changedColumns, 1));
+            double[] x = {1, 1};
+            f.solve(x);
+            double[][] dense = new double[2][2];
+            for (int j = 0; j < 2; j++) {
+                for (int e = pattern.colStart[j]; e < pattern.colStart[j + 1]; e++) {
+                    dense[pattern.rowIndex[e]][j] += values[e];
+                }
+            }
+            assertTrue(Accuracy.backwardError(dense, x, new double[] {1, 1}, false) <= 1e-15);
         }
     }
 }

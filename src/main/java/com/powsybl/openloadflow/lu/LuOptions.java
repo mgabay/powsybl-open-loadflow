@@ -36,12 +36,17 @@ import java.util.Objects;
  *                              epsilon, the static pivoting recipe of Li and Demmel, 2003); never reached on real data,
  *                              whose smallest scaled pivot is 1.1e-5.
  * @param maxLThreshold refinement is armed when the largest scaled entry of {@code L} exceeds this value. Default 1e3:
- *                      on the 480 real solves it fires on 3.3% of them and on all solves whose unrefined backward error
- *                      exceeds 1e-13 (largest value 2.6e2 elsewhere).
+ *                      in the accuracy study it fired on 3.3% of 480 real solves and on all solves whose unrefined
+ *                      backward error exceeded 1e-13 (largest value 2.6e2 elsewhere). This implementation scales rows to
+ *                      [1, 2) rather than [0.71, 1.41), so that scaled ratios differ by up to 2x from the study, and its
+ *                      exact minimum degree order differs: on the non-stressed RTE 6515 matrices it measures 5.7e2 to
+ *                      6.3e2 (margin 1.6x instead of 3.8x).
  * @param rgrowthThreshold refinement is armed when the scaled reciprocal pivot growth (smallest ratio of the largest
  *                         entry of a column of the scaled matrix to the largest entry of the same column of the scaled
- *                         {@code U}) is below this value. Default 1e-2, same calibration as {@code maxLThreshold}
- *                         (0.1-0.3 on non-stressed data).
+ *                         {@code U}) is below this value. Default 1e-2, same calibration as {@code maxLThreshold} (0.1-0.3
+ *                         on non-stressed data in the study, 0.021-0.024 on non-stressed RTE 6515 matrices here). When
+ *                         the scale factors are reused, the column maxima of the matrix are those of the last scaling,
+ *                         an approximation.
  * @param singularPivotThreshold below this smallest scaled pivot, or when a pivot was perturbed, the matrix is checked
  *                               for singularity with a condition estimate. Default 1e-8: real data is above 1.1e-5,
  *                               exactly singular variants below 5e-13.

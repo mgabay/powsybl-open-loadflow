@@ -159,9 +159,10 @@ final class Accuracy {
 
     /**
      * Reference solution of {@code op(A) x = b}: the system is equilibrated with power-of-2 row and column factors
-     * (exact), solved by dense partial pivoting LU and refined 5 times with double-double residuals, which converges to
-     * the correctly rounded solution when the condition number of the equilibrated matrix is well below 1e16, whatever
-     * the scaling of the original matrix.
+     * (exact), solved by dense partial pivoting LU and refined 5 times with double-double residuals, which converges
+     * towards the correctly rounded solution when the condition number of the equilibrated matrix is well below 1e16,
+     * whatever the scaling of the original matrix. Fails if the last correction exceeds 1e-12 of the solution (not
+     * converged).
      */
     static double[] reference(double[][] a, double[] b, boolean transposed) {
         double[][] m = op(a, transposed);
@@ -193,12 +194,17 @@ final class Accuracy {
         double[][] lu = op(s, false);
         int[] perm = denseLu(lu);
         double[] y = denseSolve(lu, perm, sb);
+        double lastCorrection = Double.POSITIVE_INFINITY;
         for (int step = 0; step < 5; step++) {
             double[] res = residual(s, y, sb, false);
             double[] dy = denseSolve(lu, perm, res);
             for (int i = 0; i < n; i++) {
                 y[i] += dy[i];
             }
+            lastCorrection = normInf(dy);
+        }
+        if (!(lastCorrection <= 1e-12 * normInf(y))) {
+            throw new IllegalStateException("Dense reference not converged: last correction " + lastCorrection + " for |y| " + normInf(y));
         }
         double[] x = new double[n];
         for (int j = 0; j < n; j++) {

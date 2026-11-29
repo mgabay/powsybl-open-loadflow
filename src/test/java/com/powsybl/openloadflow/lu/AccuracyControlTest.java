@@ -118,6 +118,52 @@ class AccuracyControlTest {
         }
     }
 
+    @Test
+    void regularVerdictImpliesAccuracyBetweenTheCalibrationPoints() {
+        // between the calibrated points (delta 1e-8 regular, 1e-12 singular) either verdict is acceptable, but a regular
+        // verdict must come with accurate solves (no silent failure)
+        Random random = new Random(29);
+        int singular = 0;
+        int regular = 0;
+        for (double delta : new double[] {1e-9, 1e-10, 3e-11}) {
+            for (int trial = 0; trial < 15; trial++) {
+                int buses = 5 + random.nextInt(20);
+                double[][] ac = SyntheticGrids.acJacobian(SyntheticGrids.randomGrid(random, buses, buses / 3), random, delta, 1, randomPv(random, buses));
+                CscMatrix m = SyntheticGrids.sparse(ac);
+                LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(buses), LuOptions.DEFAULT);
+                try (LuFactorization f = a.newFactorization()) {
+                    f.factorize(a.entryMap(), m.values());
+                    regular++;
+                    assertTrue(solveAndCheck(f, ac, random, false) <= R41, "delta " + delta + " trial " + trial);
+                    assertTrue(solveAndCheck(f, ac, random, true) <= R41, "delta " + delta + " trial " + trial);
+                } catch (SingularMatrixException e) {
+                    singular++;
+                }
+            }
+        }
+        assertTrue(singular > 0 && regular > 0, "singular " + singular + ", regular " + regular);
+    }
+
+    @Test
+    void seriesCompensatedGrids() {
+        // a series capacitor (negative series reactance) makes the rows of its buses non diagonally dominant, the
+        // physical case behind the largest unrefined backward errors on real data: solves meet R41 with the default
+        // policy, both orientations
+        Random random = new Random(31);
+        for (int trial = 0; trial < 40; trial++) {
+            int buses = 6 + random.nextInt(25);
+            SyntheticGrids.Grid grid = SyntheticGrids.withSeriesCapacitor(SyntheticGrids.randomGrid(random, buses, buses / 3), random);
+            double[][] ac = SyntheticGrids.acJacobian(grid, random, 1, 1, randomPv(random, buses));
+            CscMatrix m = SyntheticGrids.sparse(ac);
+            LuAnalysis a = LuAnalysis.analyze(m.pattern(), SyntheticGrids.acBlocks(buses), LuOptions.DEFAULT);
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorize(a.entryMap(), m.values());
+                assertTrue(solveAndCheck(f, ac, random, true) <= R41, "trial " + trial);
+                assertTrue(solveAndCheck(f, ac, random, false) <= R41, "trial " + trial);
+            }
+        }
+    }
+
     private static void checkVerdict(CscMatrix m, double[][] dense, BlockStructure blocks, double delta, Random random, String context) {
         LuAnalysis a = LuAnalysis.analyze(m.pattern(), blocks, LuOptions.DEFAULT);
         try (LuFactorization f = a.newFactorization()) {
@@ -279,10 +325,7 @@ class AccuracyControlTest {
             LuAnalysis a = LuAnalysis.analyze(c.matrix().pattern(), c.blocks(), LuOptions.DEFAULT);
             try (LuFactorization f = a.newFactorization()) {
                 f.factorize(a.entryMap(), c.matrix().values());
-                if (f.report().minScaledPivot() < 1e-6) {
-                    smallPivot++;
-                    continue;
-                }
+                smallPivot += f.report().minScaledPivot() < 1e-6 ? 1 : 0; // checked too (perturbed and corrected)
             } catch (SingularMatrixException e) {
                 // a singular verdict must be right: the dense condition number of the equilibrated matrix is huge
                 double[][] d = equilibrate(c.matrix().toDense());
@@ -294,8 +337,8 @@ class AccuracyControlTest {
             LuFactorizationTest.check(c, LuOptions.DEFAULT, random, R41, "non-dominant trial " + trial + " " + c.description());
             tested++;
         }
-        assertEquals(150, tested, "skipped: " + smallPivot + " small pivots, " + singular + " singular");
-        assertTrue(smallPivot + singular < 100, "skipped: " + smallPivot + " small pivots, " + singular + " singular");
+        assertEquals(150, tested, "small pivots " + smallPivot + ", singular " + singular);
+        assertTrue(smallPivot > 0 && singular < 50, "small pivots " + smallPivot + ", singular " + singular);
     }
 
     @Test

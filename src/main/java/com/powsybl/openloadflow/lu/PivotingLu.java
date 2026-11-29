@@ -23,6 +23,11 @@ import java.util.Arrays;
  * factorized scaled by the power-of-2 factors of the static factorization ({@code R A C}, exact), so that magnitudes
  * are compared on an equilibrated matrix. The pattern of the factors is dynamic: this class allocates while it
  * factorizes (a documented exception to the allocation-free steady state, requirement R20).
+ * <p>
+ * Unrefined, it is less accurate than the static factorization on Open Load Flow Jacobians (backward errors up to
+ * 2e-11 on the stressed dumps against 5e-14), so its solves are always refined (one step reaches 4e-16). "No acceptable
+ * pivot" means an exactly zero or non-finite candidate column: tiny pivots are accepted and left to the condition
+ * estimate.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */

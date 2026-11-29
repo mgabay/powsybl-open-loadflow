@@ -158,6 +158,16 @@ class FallbackTest {
             assertTrue(solveAndCheck(f, d, random, false) <= R41);
             assertTrue(solveAndCheck(f, d, random, true) <= R41);
             assertEquals(1, f.counters().getFallbacks());
+            assertFalse(f.accuracyTargetMissed());
+            // the scale factors were recomputed for the values of the fallback (decision D18)
+            for (int slot = 0; slot < n; slot++) {
+                int row = a.rowOfSlot[slot];
+                double max = 0;
+                for (int j = 0; j < n; j++) {
+                    max = Math.max(max, Math.abs(d[row][j]));
+                }
+                assertEquals(LuFactorization.powerOfTwoScale(max), f.factors().rowScale[slot], 0.0, "slot " + slot);
+            }
             // the next factorization tries the static path again
             double[][] dominant = new double[n][n];
             for (int i = 0; i < n; i++) {
@@ -207,5 +217,55 @@ class FallbackTest {
         double[][] nan = {{1, 1}, {Double.NaN, 1}};
         CscMatrix t = LuFactorizationTest.matrix(nan);
         assertNull(PivotingLu.factorize(t.pattern(), t.values(), new int[] {0, 1}, new int[] {0, 1}, ones, ones));
+    }
+
+    @Test
+    void reusedScaleFactorsAreRefreshedBeforePerturbing() {
+        // the second values have their first row 1e-10 times smaller: with the scale factors of the first values its
+        // pivot looks tiny (perturbed); with fresh ones it is regular
+        double[][] d = {{4, 1, 0, 0}, {1, 4, 1, 0}, {0, 1, 4, 1}, {0, 0, 1, 4}};
+        CscMatrix m = LuFactorizationTest.matrix(d);
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.none(4), LuFactorizationTest.SCALAR);
+        double[][] small = {{4e-10, 1e-10, 0, 0}, {1, 4, 1, 0}, {0, 1, 4, 1}, {0, 0, 1, 4}};
+        CscMatrix ms = LuFactorizationTest.matrix(small);
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorize(a.entryMap(), m.values());
+            f.factorize(a.entryMap(), ms.values());
+            assertEquals(0, f.report().perturbedPivots());
+            assertEquals(1, f.counters().getRescaleRetries());
+            assertTrue(solveAndCheck(f, small, new Random(34), false) <= R41);
+            // the refreshed scale factors are kept: no retry when the same values come again
+            f.factorize(a.entryMap(), ms.values());
+            assertEquals(1, f.counters().getRescaleRetries());
+            // singular to rounding with the same pattern (last pivot 1/3 - 1/3): the retry does not help, still singular
+            double[][] singular = {{1, 1, 0, 0}, {1, 2, 1, 0}, {0, 1, 4, 1}, {0, 0, 1, 1.0 / 3}};
+            CscMatrix sm = LuFactorizationTest.matrix(singular);
+            assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), sm.values()));
+            assertEquals(2, f.counters().getRescaleRetries());
+            f.factorize(a.entryMap(), m.values());
+            assertTrue(solveAndCheck(f, d, new Random(35), true) <= R41);
+        }
+    }
+
+    @Test
+    void missedAccuracyTargetIsReported() {
+        // a non-finite right-hand side: the checked solve cannot reach the target, and no factorization helps
+        double[][] d = {{4, 1}, {1, 3}};
+        CscMatrix m = LuFactorizationTest.matrix(d);
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.none(2), LuOptions.builder().accuracyPolicy(LuOptions.AccuracyPolicy.STRICT).build());
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorize(a.entryMap(), m.values());
+            f.solve(new double[] {1, 2});
+            assertFalse(f.accuracyTargetMissed());
+            f.solve(new double[] {Double.NaN, 2});
+            assertTrue(f.accuracyTargetMissed());
+            assertTrue(Double.isNaN(f.lastBackwardError()));
+            assertEquals(0, f.counters().getFallbacks());
+            // sticky until the next factorization
+            f.solve(new double[] {1, 2});
+            assertTrue(f.accuracyTargetMissed());
+            f.factorize(a.entryMap(), m.values());
+            assertFalse(f.accuracyTargetMissed());
+        }
     }
 }

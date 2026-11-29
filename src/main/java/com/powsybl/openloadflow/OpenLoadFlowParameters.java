@@ -1820,7 +1820,7 @@ public class OpenLoadFlowParameters extends AbstractExtension<LoadFlowParameters
      * Whether the Newton-Raphson Jacobian matrix keeps the structure of a reference state (the converged base case in
      * security and sensitivity analyses) when equations and variables are removed from it, for instance by contingencies
      * losing buses: its LU decomposition is then re-factorized numerically, without a new symbolic analysis. Results are
-     * unchanged up to rounding errors. Ignored by the other AC solvers and by DC computations.
+     * unchanged up to rounding errors. Ignored by the other AC solvers and by DC computations. Enabled by default.
      */
     public OpenLoadFlowParameters setPreserveJacobianStructure(boolean preserveJacobianStructure) {
         this.preserveJacobianStructure = preserveJacobianStructure;

@@ -7,6 +7,7 @@
  */
 package com.powsybl.openloadflow.ac;
 
+import com.powsybl.commons.parameters.Parameter;
 import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
 import com.powsybl.iidm.network.Bus;
 import com.powsybl.iidm.network.Network;
@@ -58,26 +59,53 @@ class AcJacobianMatrixStructurePreservationTest {
     @Test
     void testParameter() {
         AcLoadFlowParameters parameters = new AcLoadFlowParameters();
-        assertFalse(parameters.isPreserveJacobianStructure());
-        assertSame(parameters, parameters.setPreserveJacobianStructure(true));
         assertTrue(parameters.isPreserveJacobianStructure());
-        assertTrue(new AcLoadFlowParameters(parameters).isPreserveJacobianStructure());
-        assertTrue(parameters.toString().contains("preserveJacobianStructure=true"));
+        assertSame(parameters, parameters.setPreserveJacobianStructure(false));
+        assertFalse(parameters.isPreserveJacobianStructure());
+        assertFalse(new AcLoadFlowParameters(parameters).isPreserveJacobianStructure());
+        assertTrue(parameters.toString().contains("preserveJacobianStructure=false"));
     }
 
     /**
-     * The load flow parameter, off by default, is passed to the AC load flow parameters of load flows and analyses.
+     * The load flow parameter, on by default, is passed to the AC load flow parameters of load flows and analyses.
      */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void testOpenLoadFlowParameter(boolean preserveJacobianStructure) {
-        assertFalse(new OpenLoadFlowParameters().isPreserveJacobianStructure());
+        assertTrue(new OpenLoadFlowParameters().isPreserveJacobianStructure());
         LoadFlowParameters parameters = new LoadFlowParameters();
         OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters);
         assertSame(parametersExt, parametersExt.setPreserveJacobianStructure(preserveJacobianStructure));
         AcLoadFlowParameters acParameters = OpenLoadFlowParameters.createAcParameters(IeeeCdfNetworkFactory.create14(), parameters, parametersExt,
                 new DenseMatrixFactory(), new EvenShiloachGraphDecrementalConnectivityFactory<>());
         assertEquals(preserveJacobianStructure, acParameters.isPreserveJacobianStructure());
+    }
+
+    /**
+     * The structure is preserved by default: the specific parameter declares it, and with default load flow parameters
+     * the loss of the IEEE 14 bus 12 is solved without a new full LU decomposition.
+     */
+    @Test
+    void testPreservedByDefault() {
+        Parameter parameter = OpenLoadFlowParameters.SPECIFIC_PARAMETERS.stream()
+                .filter(p -> OpenLoadFlowParameters.PRESERVE_JACOBIAN_STRUCTURE_PARAM_NAME.equals(p.getName()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(true, parameter.getDefaultValue());
+
+        Network network = IeeeCdfNetworkFactory.create14();
+        LfNetwork lfNetwork = Networks.load(network, new FirstSlackBusSelector()).getFirst();
+        LoadFlowParameters parameters = new LoadFlowParameters();
+        CountingMatrixFactory matrixFactory = new CountingMatrixFactory(new SparseMatrixFactory());
+        AcLoadFlowParameters acParameters = OpenLoadFlowParameters.createAcParameters(network, parameters, OpenLoadFlowParameters.create(parameters),
+                matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>());
+        try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
+            assertEquals(AcSolverStatus.CONVERGED, new AcloadFlowEngine(context).run().getSolverStatus());
+            int decompositions = matrixFactory.getDecompositions();
+            setBus12Lost(lfNetwork, true);
+            assertEquals(AcSolverStatus.CONVERGED, new AcloadFlowEngine(context).run().getSolverStatus());
+            assertEquals(decompositions, matrixFactory.getDecompositions());
+        }
     }
 
     private static void setBus12Lost(LfNetwork network, boolean lost) {

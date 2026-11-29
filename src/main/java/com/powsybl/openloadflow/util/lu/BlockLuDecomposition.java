@@ -8,14 +8,16 @@
 package com.powsybl.openloadflow.util.lu;
 
 import com.powsybl.math.matrix.DenseMatrix;
-import com.powsybl.math.matrix.LUDecomposition;
+import com.powsybl.math.matrix.Matrix;
 import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.openloadflow.lu.BlockStructure;
 import com.powsybl.openloadflow.lu.CscPattern;
+import com.powsybl.openloadflow.lu.EntryMap;
 import com.powsybl.openloadflow.lu.FactorizationReport;
 import com.powsybl.openloadflow.lu.LuAnalysis;
 import com.powsybl.openloadflow.lu.LuException;
 import com.powsybl.openloadflow.lu.LuFactorization;
+import com.powsybl.openloadflow.lu.PatternOutsideAnalysisException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,13 +56,23 @@ import java.util.Objects;
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
-final class BlockLuDecomposition implements LUDecomposition {
+final class BlockLuDecomposition implements StructuredLuDecomposition {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(BlockLuDecomposition.class);
 
+    /** The matrix analysed. */
     private final BlockLuMatrix matrix;
 
-    private final int valueCount;
+    /** The matrix factorized: the one analysed, or another one mapped onto its analysis (see {@link #useMatrix}). */
+    private BlockLuMatrix currentMatrix;
+
+    /** Entry map of {@link #currentMatrix} and its number of entries. */
+    private EntryMap currentMap;
+
+    private int valueCount;
+
+    /** Number of entries of the matrix analysed, at the analysis. */
+    private final int analysedValueCount;
 
     private final boolean diagonalPairing;
 
@@ -86,6 +98,7 @@ final class BlockLuDecomposition implements LUDecomposition {
         long start = System.nanoTime();
         CscPattern pattern = matrix.toPattern();
         valueCount = pattern.nonZeroCount();
+        analysedValueCount = valueCount;
         BlockStructure blocks = matrix.getBlockStructure();
         diagonalPairing = blocks == null && hasFullDiagonal(pattern);
         try {
@@ -102,6 +115,8 @@ final class BlockLuDecomposition implements LUDecomposition {
         } catch (LuException e) {
             throw toMatrixException(e);
         }
+        currentMatrix = matrix;
+        currentMap = analysis.entryMap();
         factorization = analysis.newFactorization();
         try {
             factorize();
@@ -146,7 +161,7 @@ final class BlockLuDecomposition implements LUDecomposition {
         accuracyMissLogged = false;
         factorized = false;
         try {
-            factorization.factorize(analysis.entryMap(), matrix.getValues());
+            factorization.factorize(currentMap, currentMatrix.getValues());
         } catch (LuException e) {
             throw toMatrixException(e);
         }
@@ -171,10 +186,50 @@ final class BlockLuDecomposition implements LUDecomposition {
     @Override
     public void update(boolean allowIncrementalUpdate) {
         checkOpen();
-        if (matrix.getValueCount() != valueCount) {
+        if (currentMatrix.getValueCount() != valueCount) {
             throw new MatrixException("Elements have been added to the sparse matrix since initial decomposition");
         }
         factorize();
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The entries of the matrix are mapped onto the block pattern of the analysis ({@link LuAnalysis#mapEntries}), a
+     * pass over the entries: no ordering, no symbolic factorization. The scale factors are computed again at the next
+     * factorization (they depend on the pattern).
+     *
+     * @throws MatrixException if the decomposition is closed, or the matrix is not a block LU matrix of the same order
+     */
+    @Override
+    public boolean useMatrix(Matrix newMatrix) {
+        checkOpen();
+        Objects.requireNonNull(newMatrix);
+        if (newMatrix == currentMatrix) {
+            return true;
+        }
+        if (!(newMatrix instanceof BlockLuMatrix blockLuMatrix) || newMatrix.getRowCount() != analysis.size()
+                || newMatrix.getColumnCount() != analysis.size()) {
+            throw new MatrixException("Not a block LU matrix of order " + analysis.size());
+        }
+        EntryMap map;
+        int count;
+        if (blockLuMatrix == matrix) {
+            map = analysis.entryMap();
+            count = analysedValueCount;
+        } else {
+            count = blockLuMatrix.getValueCount();
+            try {
+                map = analysis.mapEntries(blockLuMatrix.toPattern());
+            } catch (PatternOutsideAnalysisException e) {
+                return false;
+            }
+        }
+        currentMatrix = blockLuMatrix;
+        currentMap = map;
+        valueCount = count;
+        factorized = false; // the factors are those of the previous matrix
+        return true;
     }
 
     @Override

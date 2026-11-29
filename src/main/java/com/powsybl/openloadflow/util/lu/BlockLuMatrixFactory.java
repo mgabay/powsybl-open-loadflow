@@ -57,9 +57,8 @@ public class BlockLuMatrixFactory implements MatrixFactory {
      * an entry, for {@link BlockLuMatrix#setAtIndex} and the like, is its position in the arrays), with the pairing and
      * blocks of its columns known by the creator: its LU decomposition uses them instead of grouping columns and
      * pairing them itself, and does not use {@link LuOptions#supervariables()}. Rows may be unsorted and repeated in a
-     * column, repeated entries being summed. Open Load Flow uses it for the solver layout of its Jacobians (when the
-     * layout is the identity, the model matrix is filled entry by entry instead and its decomposition groups the
-     * columns itself).
+     * column, repeated entries being summed. Open Load Flow uses it for the solver layout of its Jacobians with natural
+     * pairing.
      *
      * @param columnStart start of each column in the entry arrays, of length {@code n + 1}, starting at 0
      * @param rowIndices row of each entry

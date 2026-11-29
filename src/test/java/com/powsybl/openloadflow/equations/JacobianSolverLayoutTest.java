@@ -24,6 +24,7 @@ import com.powsybl.openloadflow.network.LfBus;
 import com.powsybl.openloadflow.network.LfNetwork;
 import com.powsybl.openloadflow.network.impl.Networks;
 import com.powsybl.openloadflow.network.util.UniformValueVoltageInitializer;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrix;
 import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -393,6 +394,16 @@ class JacobianSolverLayoutTest {
                 .addTerm(singleEquationSystem.getVariable(0, AcVariableType.BUS_V).createTerm());
         try (var j = new JacobianMatrix<>(singleEquationSystem, new SparseMatrixFactory(), true, true)) {
             assertNull(j.getSolverLayout());
+            double[] b = {0.5};
+            j.solveTransposed(b);
+            assertEquals(0.5, b[0], 0);
+        }
+        // except for the block LU solver, which gets the block structure through the layout, even an identity one
+        try (var j = new JacobianMatrix<>(singleEquationSystem, new BlockLuMatrixFactory(), true, true)) {
+            JacobianSolverLayout layout = j.getSolverLayout();
+            assertNotNull(layout);
+            assertEquals(0, layout.getColumnPositions()[0]);
+            assertNotNull(((BlockLuMatrix) layout.getSolverMatrix()).getBlockStructure());
             double[] b = {0.5};
             j.solveTransposed(b);
             assertEquals(0.5, b[0], 0);

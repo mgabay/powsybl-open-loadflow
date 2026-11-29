@@ -1,0 +1,279 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow;
+
+import com.powsybl.computation.local.LocalComputationManager;
+import com.powsybl.contingency.Contingency;
+import com.powsybl.contingency.ContingencyContext;
+import com.powsybl.contingency.violations.LimitViolationFilter;
+import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
+import com.powsybl.iidm.network.Branch;
+import com.powsybl.iidm.network.Bus;
+import com.powsybl.iidm.network.Generator;
+import com.powsybl.iidm.network.Network;
+import com.powsybl.loadflow.LoadFlow;
+import com.powsybl.loadflow.LoadFlowParameters;
+import com.powsybl.loadflow.LoadFlowResult;
+import com.powsybl.math.matrix.DenseMatrixFactory;
+import com.powsybl.math.matrix.MatrixFactory;
+import com.powsybl.openloadflow.graph.EvenShiloachGraphDecrementalConnectivityFactory;
+import com.powsybl.openloadflow.sa.OpenSecurityAnalysisProvider;
+import com.powsybl.openloadflow.sensi.OpenSensitivityAnalysisProvider;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
+import com.powsybl.security.SecurityAnalysisParameters;
+import com.powsybl.security.SecurityAnalysisResult;
+import com.powsybl.security.SecurityAnalysisRunParameters;
+import com.powsybl.security.monitor.StateMonitor;
+import com.powsybl.security.results.BranchResult;
+import com.powsybl.security.results.BusResult;
+import com.powsybl.security.results.PostContingencyResult;
+import com.powsybl.sensitivity.SensitivityAnalysis;
+import com.powsybl.sensitivity.SensitivityAnalysisParameters;
+import com.powsybl.sensitivity.SensitivityAnalysisResult;
+import com.powsybl.sensitivity.SensitivityAnalysisRunParameters;
+import com.powsybl.sensitivity.SensitivityFactor;
+import com.powsybl.sensitivity.SensitivityFunctionType;
+import com.powsybl.sensitivity.SensitivityValue;
+import com.powsybl.sensitivity.SensitivityVariableType;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Whole analyses with the block LU solver injected through {@link BlockLuMatrixFactory}, against the dense LU
+ * decomposition (partial pivoting, the reference of the Open Load Flow tests): load flows (AC and DC), security
+ * analyses (every N-1, bus losses included, with and without Jacobian structure preservation) and sensitivity analyses
+ * (AC and DC, with contingencies) on IEEE networks.
+ * <p>
+ * Both solvers are backward stable on these well-conditioned systems, so Newton-Raphson follows the same path: same
+ * iteration counts and statuses, and states and values equal up to round-off. The tolerances are 20 to 100 times
+ * the measured differences.
+ *
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+class BlockLuMatrixFactoryAnalysesTest {
+
+    /** Voltages in kV, angles in degrees (largest difference measured over all the cases: 1.0e-12). */
+    private static final double STATE_TOLERANCE = 1e-10;
+
+    /** Flows in MW and MVar, up to about 1000 (largest difference measured: 4.6e-11). */
+    private static final double FLOW_TOLERANCE = 1e-9;
+
+    /** Sensitivity values, absolute, up to 28 in these cases (largest difference measured: 3.9e-13). */
+    private static final double SENSITIVITY_TOLERANCE = 1e-11;
+
+    private record NamedNetwork(String name, Supplier<Network> supplier) {
+        @Override
+        public String toString() {
+            return name;
+        }
+    }
+
+    private static final NamedNetwork IEEE14 = new NamedNetwork("IEEE14", IeeeCdfNetworkFactory::create14);
+
+    private static final NamedNetwork IEEE118 = new NamedNetwork("IEEE118", IeeeCdfNetworkFactory::create118);
+
+    private static LoadFlowParameters loadFlowParameters(boolean dc, OpenLoadFlowParameters.JacobianNaturalPairingMode pairing, boolean preserveStructure) {
+        LoadFlowParameters parameters = new LoadFlowParameters()
+                .setDc(dc)
+                .setUseReactiveLimits(true)
+                .setDistributedSlack(true);
+        OpenLoadFlowParameters.create(parameters)
+                .setJacobianNaturalPairing(pairing)
+                .setPreserveJacobianStructure(preserveStructure);
+        return parameters;
+    }
+
+    static Stream<Arguments> loadFlowCases() {
+        List<Arguments> arguments = new ArrayList<>();
+        for (NamedNetwork network : List.of(IEEE14, IEEE118, new NamedNetwork("IEEE300", IeeeCdfNetworkFactory::create300))) {
+            for (OpenLoadFlowParameters.JacobianNaturalPairingMode pairing : List.of(OpenLoadFlowParameters.JacobianNaturalPairingMode.AUTO,
+                    OpenLoadFlowParameters.JacobianNaturalPairingMode.DISABLED)) {
+                arguments.add(Arguments.of(network, false, pairing));
+            }
+            arguments.add(Arguments.of(network, true, OpenLoadFlowParameters.JacobianNaturalPairingMode.AUTO));
+        }
+        return arguments.stream();
+    }
+
+    /**
+     * AC load flows with the natural pairing (the matrix has its pairs on the diagonal: diagonal pairing of the
+     * adapter) and without (vectorized layout without structural diagonal: weighted matching), and DC load flows.
+     */
+    @ParameterizedTest(name = "{0} dc={1} pairing={2}")
+    @MethodSource("loadFlowCases")
+    void testLoadFlow(NamedNetwork namedNetwork, boolean dc, OpenLoadFlowParameters.JacobianNaturalPairingMode pairing) {
+        LoadFlowParameters parameters = loadFlowParameters(dc, pairing, false);
+        Network expected = namedNetwork.supplier().get();
+        Network actual = namedNetwork.supplier().get();
+        LoadFlowResult expectedResult = new LoadFlow.Runner(new OpenLoadFlowProvider(new DenseMatrixFactory())).run(expected, parameters);
+        LoadFlowResult actualResult = new LoadFlow.Runner(new OpenLoadFlowProvider(new BlockLuMatrixFactory())).run(actual, parameters);
+        assertTrue(actualResult.isFullyConverged());
+        assertEquals(expectedResult.getComponentResults().size(), actualResult.getComponentResults().size());
+        for (int k = 0; k < expectedResult.getComponentResults().size(); k++) {
+            LoadFlowResult.ComponentResult e = expectedResult.getComponentResults().get(k);
+            LoadFlowResult.ComponentResult a = actualResult.getComponentResults().get(k);
+            assertEquals(e.getStatus(), a.getStatus());
+            assertEquals(e.getIterationCount(), a.getIterationCount());
+            assertEquals(e.getDistributedActivePower(), a.getDistributedActivePower(), FLOW_TOLERANCE);
+        }
+        for (Bus bus : expected.getBusView().getBuses()) {
+            Bus other = actual.getBusView().getBus(bus.getId());
+            if (!dc) {
+                assertEquals(bus.getV(), other.getV(), STATE_TOLERANCE, bus.getId());
+            }
+            assertEquals(bus.getAngle(), other.getAngle(), STATE_TOLERANCE, bus.getId());
+        }
+        for (Branch<?> branch : expected.getBranches()) {
+            Branch<?> other = actual.getBranch(branch.getId());
+            assertEquals(branch.getTerminal1().getP(), other.getTerminal1().getP(), FLOW_TOLERANCE, branch.getId());
+            assertEquals(branch.getTerminal2().getP(), other.getTerminal2().getP(), FLOW_TOLERANCE, branch.getId());
+            if (!dc) {
+                assertEquals(branch.getTerminal1().getQ(), other.getTerminal1().getQ(), FLOW_TOLERANCE, branch.getId());
+                assertEquals(branch.getTerminal2().getQ(), other.getTerminal2().getQ(), FLOW_TOLERANCE, branch.getId());
+            }
+        }
+    }
+
+    // ---- security analysis
+
+    private static SecurityAnalysisResult runSecurityAnalysis(Network network, MatrixFactory matrixFactory, boolean dc, boolean preserveStructure) {
+        List<Contingency> contingencies = new ArrayList<>();
+        for (Branch<?> branch : network.getBranches()) {
+            contingencies.add(Contingency.branch(branch.getId()));
+        }
+        // loss of bus 4 of IEEE 14 (all its branches), the case of the structure preservation accuracy issue of KLU
+        if (network.getBranch("L2-4-1") != null) {
+            contingencies.add(Contingency.builder("Bus4Loss").addBranch("L2-4-1").addBranch("L3-4-1").addBranch("L4-5-1")
+                    .addBranch("T4-7-1").addBranch("T4-9-1").build());
+        }
+        Set<String> branchIds = new HashSet<>();
+        network.getBranches().forEach(b -> branchIds.add(b.getId()));
+        Set<String> voltageLevelIds = new HashSet<>();
+        network.getVoltageLevels().forEach(vl -> voltageLevelIds.add(vl.getId()));
+        SecurityAnalysisParameters saParameters = new SecurityAnalysisParameters()
+                .setLoadFlowParameters(loadFlowParameters(dc, OpenLoadFlowParameters.JacobianNaturalPairingMode.AUTO, preserveStructure));
+        SecurityAnalysisRunParameters runParameters = new SecurityAnalysisRunParameters()
+                .setFilter(new LimitViolationFilter())
+                .setComputationManager(LocalComputationManager.getDefault())
+                .setSecurityAnalysisParameters(saParameters)
+                .setMonitors(List.of(new StateMonitor(ContingencyContext.all(), branchIds, voltageLevelIds, Set.of())));
+        return new OpenSecurityAnalysisProvider(matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>())
+                .run(network, network.getVariantManager().getWorkingVariantId(), n -> contingencies, runParameters)
+                .join()
+                .getResult();
+    }
+
+    static Stream<Arguments> securityAnalysisCases() {
+        return Stream.of(Arguments.of(IEEE14, false, false), Arguments.of(IEEE14, false, true), Arguments.of(IEEE14, true, false),
+                Arguments.of(IEEE14, true, true), Arguments.of(IEEE118, false, true));
+    }
+
+    /**
+     * Every N-1 (several isolate a bus) and the loss of a bus: with structure preservation, the contingencies are
+     * solved with the decomposition of the reference structure, updated with zeros and identity rows.
+     */
+    @ParameterizedTest(name = "{0} dc={1} preserveStructure={2}")
+    @MethodSource("securityAnalysisCases")
+    void testSecurityAnalysis(NamedNetwork namedNetwork, boolean dc, boolean preserveStructure) {
+        SecurityAnalysisResult expected = runSecurityAnalysis(namedNetwork.supplier().get(), new DenseMatrixFactory(), dc, preserveStructure);
+        SecurityAnalysisResult actual = runSecurityAnalysis(namedNetwork.supplier().get(), new BlockLuMatrixFactory(), dc, preserveStructure);
+        assertEquals(expected.getPreContingencyResult().getStatus(), actual.getPreContingencyResult().getStatus());
+        Map<String, PostContingencyResult> expectedById = new TreeMap<>();
+        expected.getPostContingencyResults().forEach(r -> expectedById.put(r.getContingency().getId(), r));
+        Map<String, PostContingencyResult> actualById = new TreeMap<>();
+        actual.getPostContingencyResults().forEach(r -> actualById.put(r.getContingency().getId(), r));
+        assertEquals(expectedById.keySet(), actualById.keySet());
+        expectedById.forEach((id, e) -> assertSamePostContingencyResult(id, e, actualById.get(id), dc));
+    }
+
+    private static void assertSamePostContingencyResult(String id, PostContingencyResult e, PostContingencyResult a, boolean dc) {
+        assertEquals(e.getStatus(), a.getStatus(), id);
+        assertEquals(e.getLimitViolationsResult().getLimitViolations().size(), a.getLimitViolationsResult().getLimitViolations().size(), id);
+        Map<String, BusResult> actualBuses = new TreeMap<>();
+        a.getNetworkResult().getBusResults().forEach(r -> actualBuses.put(r.getBusId(), r));
+        for (BusResult bus : e.getNetworkResult().getBusResults()) {
+            BusResult other = actualBuses.get(bus.getBusId());
+            if (!dc) {
+                assertEquals(bus.getV(), other.getV(), STATE_TOLERANCE, id + " " + bus.getBusId());
+            }
+            assertEquals(bus.getAngle(), other.getAngle(), STATE_TOLERANCE, id + " " + bus.getBusId());
+        }
+        Map<String, BranchResult> actualBranches = new TreeMap<>();
+        a.getNetworkResult().getBranchResults().forEach(r -> actualBranches.put(r.getBranchId(), r));
+        for (BranchResult branch : e.getNetworkResult().getBranchResults()) {
+            BranchResult other = actualBranches.get(branch.getBranchId());
+            assertEquals(branch.getP1(), other.getP1(), FLOW_TOLERANCE, id + " " + branch.getBranchId());
+            assertEquals(branch.getP2(), other.getP2(), FLOW_TOLERANCE, id + " " + branch.getBranchId());
+            if (!dc) {
+                assertEquals(branch.getQ1(), other.getQ1(), FLOW_TOLERANCE, id + " " + branch.getBranchId());
+                assertEquals(branch.getQ2(), other.getQ2(), FLOW_TOLERANCE, id + " " + branch.getBranchId());
+            }
+        }
+    }
+
+    // ---- sensitivity analysis
+
+    private static SensitivityAnalysisResult runSensitivityAnalysis(Network network, MatrixFactory matrixFactory, boolean dc, boolean preserveStructure) {
+        List<SensitivityFactor> factors = new ArrayList<>();
+        for (Generator generator : network.getGenerators()) {
+            for (Branch<?> branch : network.getBranches()) {
+                factors.add(new SensitivityFactor(SensitivityFunctionType.BRANCH_ACTIVE_POWER_1, branch.getId(), SensitivityVariableType.INJECTION_ACTIVE_POWER,
+                        generator.getId(), false, ContingencyContext.all()));
+                if (!dc) {
+                    factors.add(new SensitivityFactor(SensitivityFunctionType.BRANCH_REACTIVE_POWER_1, branch.getId(), SensitivityVariableType.BUS_TARGET_VOLTAGE,
+                            generator.getId(), false, ContingencyContext.all()));
+                }
+            }
+        }
+        List<Contingency> contingencies = network.getBranchStream().map(b -> Contingency.branch(b.getId())).toList();
+        SensitivityAnalysisParameters parameters = new SensitivityAnalysisParameters()
+                .setLoadFlowParameters(loadFlowParameters(dc, OpenLoadFlowParameters.JacobianNaturalPairingMode.AUTO, preserveStructure));
+        SensitivityAnalysisRunParameters runParameters = new SensitivityAnalysisRunParameters()
+                .setParameters(parameters)
+                .setContingencies(contingencies)
+                .setComputationManager(LocalComputationManager.getDefault());
+        return new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory)).run(network, factors, runParameters);
+    }
+
+    static Stream<Arguments> sensitivityAnalysisCases() {
+        return Stream.of(Arguments.of(false, false), Arguments.of(false, true), Arguments.of(true, false));
+    }
+
+    /**
+     * Sensitivity values of every branch flow with respect to every generator, for the base case and every N-1: the
+     * multiple right-hand side solves with a {@code DenseMatrix}, in AC and DC (Woodbury updates).
+     */
+    @ParameterizedTest(name = "dc={0} preserveStructure={1}")
+    @MethodSource("sensitivityAnalysisCases")
+    void testSensitivityAnalysis(boolean dc, boolean preserveStructure) {
+        SensitivityAnalysisResult expected = runSensitivityAnalysis(IEEE14.supplier().get(), new DenseMatrixFactory(), dc, preserveStructure);
+        SensitivityAnalysisResult actual = runSensitivityAnalysis(IEEE14.supplier().get(), new BlockLuMatrixFactory(), dc, preserveStructure);
+        assertEquals(expected.getValues().size(), actual.getValues().size());
+        assertFalse(expected.getValues().isEmpty());
+        for (int k = 0; k < expected.getValues().size(); k++) {
+            SensitivityValue e = expected.getValues().get(k);
+            SensitivityValue a = actual.getValues().get(k);
+            assertEquals(e.getFactorIndex(), a.getFactorIndex());
+            assertEquals(e.getContingencyIndex(), a.getContingencyIndex());
+            assertEquals(e.getValue(), a.getValue(), SENSITIVITY_TOLERANCE, "factor " + e.getFactorIndex() + " contingency " + e.getContingencyIndex());
+            assertEquals(e.getFunctionReference(), a.getFunctionReference(), FLOW_TOLERANCE);
+        }
+    }
+}

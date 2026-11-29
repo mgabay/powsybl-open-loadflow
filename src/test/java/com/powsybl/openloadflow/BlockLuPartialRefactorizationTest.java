@@ -159,13 +159,12 @@ class BlockLuPartialRefactorizationTest {
     /**
      * Contingencies that do not change the zeros of the Jacobian (losses of generators and loads) reach the solver as
      * new values of the same matrix, while branch contingencies change its zeros: each injection contingency gives
-     * bitwise the same results alone, interleaved with branch contingencies, and with 4 threads. Without reactive
-     * limits: with them, the results of some generator losses (e.g. B32-G, B34-G) depend on the contingencies before
-     * them with every solver, dense LU and KLU included (an issue of the load flow outside the linear solver).
+     * bitwise the same results alone, interleaved with branch contingencies, and with 4 threads, with and without
+     * reactive limits.
      */
-    @Test
-    void testInjectionContingencies() {
-        boolean reactiveLimits = false;
+    @ParameterizedTest(name = "reactiveLimits={0}")
+    @ValueSource(booleans = {false, true})
+    void testInjectionContingencies(boolean reactiveLimits) {
         Network network = IeeeCdfNetworkFactory.create118();
         List<Contingency> branches = network.getBranchStream().limit(30).map(b -> Contingency.branch(b.getId())).toList();
         List<Contingency> injections = new ArrayList<>();

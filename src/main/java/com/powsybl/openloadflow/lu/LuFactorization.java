@@ -37,7 +37,13 @@ import java.util.Objects;
  *     <li>when a pivot was perturbed or the smallest scaled pivot is below {@link LuOptions#singularPivotThreshold()},
  *     the 1-norm condition number of the scaled matrix is estimated with these corrected solves, and the matrix is
  *     reported singular above {@link LuOptions#singularConditionThreshold()}, or when the correction itself is
- *     singular.</li>
+ *     singular;</li>
+ *     <li>such a singular verdict is not reliable when pivots were perturbed: a static pairing that no longer suits the
+ *     values (exact zeros on its pivots) gives factors with a large growth, whose errors reach the correction and the
+ *     estimate. It is then arbitrated by the threshold-pivoting fallback (decision D57): the matrix is factorized
+ *     again with it, and is singular only if it finds no pivot or if the condition estimate with its solves exceeds
+ *     the threshold; otherwise the fallback is used, as above. After {@value #STICKY_RESCUES} consecutive overruled
+ *     verdicts on an entry map, its factorizations with perturbed pivots go to the fallback directly.</li>
  * </ul>
  * Workspaces are allocated at creation or at first use: in steady state, factorizations and solves allocate nothing
  * (except the fallback).
@@ -162,6 +168,19 @@ public final class LuFactorization implements AutoCloseable {
     /** Threshold-pivoting factorization replacing the static one for the values of the last factorization, or null. */
     private PivotingLu fallback;
 
+    /**
+     * Number of consecutive singular verdicts of the static factorization of one entry map overruled by the fallback
+     * after which the factorizations of this map with perturbed pivots go directly to the fallback (decision D57), so
+     * that a pairing that does not suit the values does not pay a failed static check at every Newton iteration. A
+     * factorization of this map without perturbed pivots takes the static path again and resets the count.
+     */
+    static final int STICKY_RESCUES = 3;
+
+    /** Entry map whose consecutive rescued verdicts are counted (D57), or null. */
+    private EntryMap rescuedMap;
+
+    private int consecutiveRescues;
+
     /** Whether a checked solve since the last factorization missed the accuracy target. */
     private boolean accuracyTargetMissed;
 
@@ -285,18 +304,6 @@ public final class LuFactorization implements AutoCloseable {
             throw new NonFiniteValueException("Non-finite value in the factorization"
                     + (factors.failedBlock >= 0 ? " at the pivot of block " + factors.failedBlock : ""));
         }
-        // perturbed pivots (static pivoting): correct them exactly, so that solves, the condition estimate and the
-        // singularity verdict are those of the matrix rather than of its perturbed factors (beyond the rank cap, the
-        // perturbed factors are used as they are, and refinement corrects what it can)
-        correctionActive = false;
-        if (factors.perturbed > 0 && factors.perturbed <= LowRankCorrection.MAX_RANK) {
-            if (!factors.perturbations.prepare(kernelSolver)) {
-                fail(start);
-                throw new SingularMatrixException("Singular matrix: the correction of the " + factors.perturbed
-                        + " perturbed pivots is singular (smallest scaled pivot " + factors.minPivot + ")");
-            }
-            correctionActive = true;
-        }
         boolean check = factors.perturbed > 0 || factors.minPivot < options.singularPivotThreshold();
         refinementArmed = check
                 || factors.maxL > options.maxLThreshold()
@@ -309,36 +316,22 @@ public final class LuFactorization implements AutoCloseable {
             System.arraycopy(values, 0, snapshot, 0, nnz);
             snapshotValid = true;
         }
-        if (check) {
-            // tiny or perturbed pivot: singular, or a bad static pivot of a regular matrix that refinement corrects
-            // (requirement R46); the backward error cannot tell them apart, the condition number can
-            // the estimate's refined solves are the only ones between the two reads of the failure counter
-            long failuresBefore = counters.refinementFailures;
-            boolean fallbackBefore = fallback != null;
-            conditionEstimate = estimateCondition(snapshot);
-            if (fallback == null && factors.perturbed > LowRankCorrection.MAX_RANK && counters.refinementFailures > failuresBefore) {
-                // beyond the correction's rank, the solves are those of the perturbed matrix: the estimate then
-                // measures it rather than the matrix, and the refinement of the estimate's solves shows that the
-                // perturbations cannot be corrected. The threshold-pivoting fallback factorizes the matrix itself
-                // (decision D23); if it finds no acceptable pivot, the matrix is singular (requirement R47)
-                if (!activateFallback()) {
-                    fail(start);
-                    throw new SingularMatrixException("Singular matrix: " + factors.perturbed + " perturbed pivots (more than "
-                            + LowRankCorrection.MAX_RANK + " corrected), refinement does not converge and threshold pivoting finds no "
-                            + "pivot (smallest scaled pivot " + factors.minPivot + ")");
-                }
+        correctionActive = false;
+        boolean direct = factors.perturbed > 0 && currentMap == rescuedMap && consecutiveRescues >= STICKY_RESCUES;
+        if (direct) {
+            // the static pairing has needed the fallback for the last factorizations of this map (decision D57): its
+            // perturbed pivots go directly to the fallback, without the correction and the static singularity check
+            counters.directFallbacks++;
+            decideWithFallback(start, "static singularity check skipped after " + consecutiveRescues + " rescued verdicts");
+        } else {
+            boolean rescued;
+            try {
+                rescued = checkStaticFactorization(start, check);
+            } catch (SingularMatrixException e) {
+                countRescue(false);
+                throw e;
             }
-            if (!fallbackBefore && fallback != null) {
-                // the fallback took over (during the estimate's refined solves or just above): estimate again with its
-                // solves only, which then decide
-                conditionEstimate = estimateCondition(snapshot);
-            }
-            if (!(conditionEstimate <= options.singularConditionThreshold())) {
-                fail(start);
-                throw new SingularMatrixException("Singular matrix: estimated condition number " + conditionEstimate
-                        + " of the scaled matrix above " + options.singularConditionThreshold() + " (smallest scaled pivot "
-                        + factors.minPivot + ", " + factors.perturbed + " perturbed pivots)");
-            }
+            countRescue(rescued);
         }
         if (options.forceFallback() && fallback == null) {
             // tests: every factorization replaced by the threshold-pivoting fallback
@@ -368,6 +361,112 @@ public final class LuFactorization implements AutoCloseable {
         }
         if (factors.perturbed > 0) {
             counters.perturbedFactorizations++;
+        }
+    }
+
+    /**
+     * Perturbation correction and singularity verdict of a static factorization (decision D22), with the
+     * threshold-pivoting arbitration of the verdicts that perturbed pivots make unreliable (decision D57). Returns
+     * whether a singular verdict was overruled by the fallback.
+     *
+     * @throws SingularMatrixException if the matrix is reported singular
+     */
+    private boolean checkStaticFactorization(long start, boolean check) {
+        // perturbed pivots (static pivoting): correct them exactly, so that solves, the condition estimate and the
+        // singularity verdict are those of the matrix rather than of its perturbed factors (beyond the rank cap, the
+        // perturbed factors are used as they are, and refinement corrects what it can)
+        if (factors.perturbed > 0 && factors.perturbed <= LowRankCorrection.MAX_RANK) {
+            if (!factors.perturbations.prepare(kernelSolver)) {
+                arbitrate(start, "the correction of the " + factors.perturbed + " perturbed pivots is singular (smallest scaled pivot "
+                        + factors.minPivot + ")");
+                return true;
+            }
+            correctionActive = true;
+        }
+        if (!check) {
+            return false;
+        }
+        // tiny or perturbed pivot: singular, or a bad static pivot of a regular matrix that refinement corrects
+        // (requirement R46); the backward error cannot tell them apart, the condition number can
+        // the estimate's refined solves are the only ones between the two reads of the failure counter
+        long failuresBefore = counters.refinementFailures;
+        conditionEstimate = estimateCondition(snapshot);
+        if (fallback == null && factors.perturbed > LowRankCorrection.MAX_RANK && counters.refinementFailures > failuresBefore) {
+            // beyond the correction's rank, the solves are those of the perturbed matrix: the estimate then
+            // measures it rather than the matrix, and the refinement of the estimate's solves shows that the
+            // perturbations cannot be corrected. The threshold-pivoting fallback factorizes the matrix itself
+            // (decision D23), and decides (requirement R47)
+            decideWithFallback(start, factors.perturbed + " perturbed pivots (more than " + LowRankCorrection.MAX_RANK
+                    + " corrected) and refinement does not converge");
+            return false;
+        }
+        if (fallback != null) {
+            // the fallback took over during the estimate's refined solves: estimate again with its solves only, which
+            // then decide
+            conditionEstimate = estimateCondition(snapshot);
+        }
+        if (!(conditionEstimate <= options.singularConditionThreshold())) {
+            String verdict = "estimated condition number " + conditionEstimate + " of the scaled matrix above "
+                    + options.singularConditionThreshold() + " (smallest scaled pivot " + factors.minPivot + ", "
+                    + factors.perturbed + " perturbed pivots)";
+            if (fallback != null || factors.perturbed == 0) {
+                fail(start);
+                throw new SingularMatrixException("Singular matrix: " + verdict);
+            }
+            arbitrate(start, verdict);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Arbitration of a singular verdict of the static factorization with perturbed pivots (decision D57). Such a
+     * verdict is not reliable: a static pairing that does not suit the values (e.g. exact zeros on its pivots, after a
+     * structure-preserving remap) gives factors with a large growth, from which the correction of the perturbations and
+     * the condition estimate inherit errors of about {@code eps x growth x cond}, enough to report a regular matrix
+     * singular. Threshold partial pivoting bounds the growth of each elimination step by {@code 1 + 1 / threshold}:
+     * with a condition estimate on its (refined) solves, it is the standard reliable discriminator, and decides.
+     *
+     * @param staticVerdict the reason of the static singular verdict, for the message
+     * @throws SingularMatrixException if the fallback confirms the verdict
+     */
+    private void arbitrate(long start, String staticVerdict) {
+        decideWithFallback(start, "static verdict: " + staticVerdict);
+        counters.rescuedSingularVerdicts++;
+    }
+
+    /**
+     * Replaces the static factorization by the threshold-pivoting fallback for the snapshot values, and estimates the
+     * condition number with its solves: singular if it finds no pivot or above the singularity threshold.
+     *
+     * @param context why the fallback decides, for the message
+     * @throws SingularMatrixException if the matrix is singular
+     */
+    private void decideWithFallback(long start, String context) {
+        if (!activateFallback()) {
+            fail(start);
+            throw new SingularMatrixException("Singular matrix: threshold pivoting finds no pivot (" + context + ")");
+        }
+        conditionEstimate = estimateCondition(snapshot);
+        if (!(conditionEstimate <= options.singularConditionThreshold())) {
+            fail(start);
+            throw new SingularMatrixException("Singular matrix: estimated condition number " + conditionEstimate
+                    + " of the scaled matrix above " + options.singularConditionThreshold() + " with threshold pivoting ("
+                    + context + ")");
+        }
+    }
+
+    /**
+     * Counts the consecutive rescued verdicts of one entry map (decision D57), after a static check of the current
+     * map: a rescue of another map starts a new count, any other outcome of a static check of the counted map resets
+     * it, and factorizations of other maps leave it unchanged.
+     */
+    private void countRescue(boolean rescued) {
+        if (currentMap == rescuedMap) {
+            consecutiveRescues = rescued ? consecutiveRescues + 1 : 0;
+        } else if (rescued) {
+            rescuedMap = currentMap;
+            consecutiveRescues = 1;
         }
     }
 

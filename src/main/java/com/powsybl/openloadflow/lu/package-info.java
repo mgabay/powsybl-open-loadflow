@@ -73,7 +73,11 @@
  *     {@code delta = 0}, in [1.5e13, 1.6e14] for 1e-12 and below 1.4e10 for 1e-8, against 15 to 800 for regular grids
  *     and at most 3.5e7 for random regular matrices with scale factors over 16 orders of magnitude. The backward error
  *     is never the criterion: singular systems are solved with tiny backward errors. A diverging Newton iterate that
- *     crosses both thresholds is reported singular instead of iterating further.</li>
+ *     crosses both thresholds is reported singular instead of iterating further. With perturbed pivots, a singular
+ *     verdict is confirmed by the threshold partial pivoting factorization, whose growth is bounded (at most 11 per
+ *     elimination step): a static pairing with exact zeros on its pivots (e.g. a structure mapped onto a reference
+ *     one) gives factors with a growth up to 1e8, which made the correction or the estimate report regular matrices
+ *     singular.</li>
  * </ul>
  * All thresholds are {@link com.powsybl.openloadflow.lu.LuOptions options}.
  *

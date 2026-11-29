@@ -30,6 +30,8 @@ public final class LuCounters {
     long partialPathBlocks;
     long restores;
     long fallbacks;
+    long rescuedSingularVerdicts;
+    long directFallbacks;
     long rescaleRetries;
     long solveNanos;
     long conditionEstimates;
@@ -118,10 +120,29 @@ public final class LuCounters {
 
     /**
      * Returns the number of factorizations replaced by the threshold-pivoting fallback (static pivoting and refinement
-     * could not reach the accuracy target, or {@link LuOptions#forceFallback()}).
+     * could not reach the accuracy target, a singular verdict with perturbed pivots was arbitrated, or
+     * {@link LuOptions#forceFallback()}).
      */
     public long getFallbacks() {
         return fallbacks;
+    }
+
+    /**
+     * Returns the number of singular verdicts of the static factorization, made unreliable by perturbed pivots,
+     * overruled by the threshold-pivoting fallback (the matrix was regular; decision D57). Included in
+     * {@link #getFallbacks()}.
+     */
+    public long getRescuedSingularVerdicts() {
+        return rescuedSingularVerdicts;
+    }
+
+    /**
+     * Returns the number of factorizations with perturbed pivots replaced by the threshold-pivoting fallback without
+     * the static singularity check, after repeated rescued verdicts on their entry map (decision D57). Included in
+     * {@link #getFallbacks()}.
+     */
+    public long getDirectFallbacks() {
+        return directFallbacks;
     }
 
     /**

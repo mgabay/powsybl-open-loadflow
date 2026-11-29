@@ -130,6 +130,13 @@ public final class LuFactorization implements AutoCloseable {
 
     private int workingState = DIRTY_ALL;
 
+    /**
+     * All block columns in order: full factorizations pass this list rather than null, so that the kernel runs the
+     * same code for full and partial factorizations (mixed calls with a null list made the JIT-compiled loop of the
+     * full factorization about twice as slow on RTE 6515).
+     */
+    private final int[] allBlocks;
+
     /** Map and values of the reference factorization, null map if none. */
     private EntryMap referenceMap;
     private double[] referenceValues;
@@ -181,6 +188,8 @@ public final class LuFactorization implements AutoCloseable {
         this.rowMaxBits = new long[analysis.n];
         this.rowScale = new double[analysis.n];
         this.colScale = new double[analysis.n];
+        this.allBlocks = new int[analysis.blockCount];
+        Arrays.setAll(allBlocks, k -> k);
     }
 
     /**
@@ -204,7 +213,7 @@ public final class LuFactorization implements AutoCloseable {
         workingState = DIRTY_ALL;
         lastKind = FactorizationReport.Kind.FULL;
         lastChangedFraction = 1;
-        int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), null, 0);
+        int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), allBlocks, allBlocks.length);
         completeFactorization(values, nnz, start, status);
     }
 
@@ -466,15 +475,22 @@ public final class LuFactorization implements AutoCloseable {
         int count = 0;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;
-        for (int c = 0; c < analysis.n; c++) {
-            int bj = analysis.slotOfColumn[c] >> shift;
-            for (int e = colStart[c]; e < colStart[c + 1]; e++) {
-                if (Double.doubleToRawLongBits(values[e]) != Double.doubleToRawLongBits(referenceValues[e])) {
-                    int b = Math.min(bj, analysis.slotOfRow[rowIndex[e]] >> shift);
-                    if (blockMark[b] != stamp) {
-                        blockMark[b] = stamp;
-                        changedList[count++] = b;
+        int nnz = colStart[analysis.n];
+        // flat comparison (changes are few), then the column of each changed entry by binary search
+        for (int e = 0; e < nnz; e++) {
+            if (Double.doubleToRawLongBits(values[e]) != Double.doubleToRawLongBits(referenceValues[e])) {
+                int c = Arrays.binarySearch(colStart, 0, analysis.n + 1, e);
+                if (c < 0) {
+                    c = -c - 2; // insertion point - 1: the column whose range contains e
+                } else {
+                    while (colStart[c + 1] == e) {
+                        c++; // e starts column c, or a later one when columns are empty
                     }
+                }
+                int b = Math.min(analysis.slotOfColumn[c] >> shift, analysis.slotOfRow[rowIndex[e]] >> shift);
+                if (blockMark[b] != stamp) {
+                    blockMark[b] = stamp;
+                    changedList[count++] = b;
                 }
             }
         }
@@ -501,13 +517,8 @@ public final class LuFactorization implements AutoCloseable {
      * partial factorization is the reference's with those recomputed), as {@link #computeScaling} does for all.
      */
     private void rescaleChangedBlocks(CscPattern pattern, double[] values, int changed) {
-        int stamp = nextMarkStamp();
         int s = analysis.s;
-        for (int t = 0; t < changed; t++) {
-            blockMark[changedList[t]] = stamp;
-        }
         int shift = s - 1;
-        int n = analysis.n;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;
         for (int t = 0; t < changed; t++) {
@@ -518,12 +529,17 @@ public final class LuFactorization implements AutoCloseable {
                 }
             }
         }
-        for (int c = 0; c < n; c++) {
-            for (int e = colStart[c]; e < colStart[c + 1]; e++) {
-                int r = rowIndex[e];
-                if (blockMark[analysis.slotOfRow[r] >> shift] == stamp) {
-                    rowMaxBits[r] = Math.max(rowMaxBits[r], Double.doubleToRawLongBits(Math.abs(values[e])));
-                }
+        // the entries of the rows of a changed block lie in the block columns coupled with it: itself and its factor
+        // pattern (L column and U column, a superset of its adjacency in the matrix); duplicates are harmless
+        Symbolic sym = analysis.symbolic;
+        for (int t = 0; t < changed; t++) {
+            int b = changedList[t];
+            scanRowMaxima(pattern, values, b, b, shift);
+            for (int q = sym.lColStart[b]; q < sym.lColStart[b + 1]; q++) {
+                scanRowMaxima(pattern, values, sym.lBlockRow[q], b, shift);
+            }
+            for (int q = sym.uColStart[b]; q < sym.uColStart[b + 1]; q++) {
+                scanRowMaxima(pattern, values, sym.uColBlock[q], b, shift);
             }
         }
         for (int t = 0; t < changed; t++) {
@@ -550,6 +566,23 @@ public final class LuFactorization implements AutoCloseable {
                 colScale[c] = powerOfTwoScale(max);
                 factors.colScale[slot] = colScale[c];
                 factors.colMaxScaled[slot] = max * colScale[c];
+            }
+        }
+    }
+
+    /** Updates the row maxima of the rows of block {@code b} with the entries of the caller columns of block {@code j}. */
+    private void scanRowMaxima(CscPattern pattern, double[] values, int j, int b, int shift) {
+        int s = analysis.s;
+        for (int slot = s * j; slot < s * j + s; slot++) {
+            int c = analysis.columnOfSlot[slot];
+            if (c < 0) {
+                continue;
+            }
+            for (int e = pattern.colStart[c]; e < pattern.colStart[c + 1]; e++) {
+                int r = pattern.rowIndex[e];
+                if (analysis.slotOfRow[r] >> shift == b) {
+                    rowMaxBits[r] = Math.max(rowMaxBits[r], Double.doubleToRawLongBits(Math.abs(values[e])));
+                }
             }
         }
     }

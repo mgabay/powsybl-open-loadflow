@@ -448,14 +448,26 @@ class LuFactorizationTest {
     }
 
     @Test
-    void overflowDetected() {
+    void overflowWithFiniteValuesIsDecidedByTheFallback() {
         // diagonal pivoting on [[1e298, 1e305], [1e305, 1e305]]: the first scaled pivot (1e-7) is accepted, the
-        // multiplier is 1e7 and the second pivot overflows to -infinity
-        CscMatrix m = matrix(new double[][] {{1e298, 1e305}, {1e305, 1e305}});
+        // multiplier is 1e7 and the second pivot overflows to -infinity. The values are finite and the matrix regular:
+        // the threshold-pivoting fallback factorizes it (decision D57)
+        double[][] d = {{1e298, 1e305}, {1e305, 1e305}};
+        CscMatrix m = matrix(d);
         LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.of(new int[] {0, 1}, new int[] {0, 1}), SCALAR);
         try (LuFactorization f = a.newFactorization()) {
-            NonFiniteValueException e = assertThrows(NonFiniteValueException.class, () -> f.factorize(a.entryMap(), m.values()));
+            f.factorize(a.entryMap(), m.values());
+            assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
+            assertEquals(1, f.counters().getOverflowFallbacks());
+            double[] b = {1e305, 2e305};
+            double[] x = b.clone();
+            f.solve(x);
+            assertTrue(Accuracy.backwardError(d, x, b, false) <= 1e-15);
+            // with a non-finite value, the overflow is reported
+            CscMatrix nan = matrix(new double[][] {{1e298, 1e305}, {Double.POSITIVE_INFINITY, 1e305}});
+            NonFiniteValueException e = assertThrows(NonFiniteValueException.class, () -> f.factorize(a.entryMap(), nan.values()));
             assertTrue(e.getMessage().contains("block"), e.getMessage());
+            assertEquals(1, f.counters().getOverflowFallbacks());
         }
     }
 

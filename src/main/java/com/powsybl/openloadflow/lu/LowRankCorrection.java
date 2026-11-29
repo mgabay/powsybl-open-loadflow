@@ -96,16 +96,18 @@ final class LowRankCorrection {
     /**
      * Computes {@code W}, {@code V} and the factorization of {@code C}.
      *
+     * @param noise relative rounding noise of the terms {@code (F^T W)_st}, computed by solves with the perturbed
+     *              factors: about {@code eps} times the growth of the factorization (the caller's estimate)
      * @return false if {@code C} is numerically singular, i.e. if a pivot of its partial pivoting LU is not finite or
-     *         below {@code rank * eps} times the magnitude of the terms {@code 1} and {@code (F^T W)_st} it is computed
-     *         from: such a pivot is zero up to the rounding of its last operations, and {@code A} is then singular.
-     *         This test only catches capacitances that cancel to the last bits, as when the perturbed pivot was
-     *         exactly zero in a structurally deficient direction (observed: pivot exactly 0 on synthetic lost angle
-     *         references); the solves forming {@code F^T W} have a relative error of about {@code cond(M) eps}, with
-     *         {@code cond(M)} up to about {@code 1 / perturbationThreshold}, so a nearly singular {@code C} is left to
-     *         the caller's condition estimate of {@code A}, which uses the corrected solves
+     *         below {@code max(rank * eps, noise)} times the magnitude of the terms {@code 1} and {@code (F^T W)_st} it
+     *         is computed from: such a pivot is zero up to the rounding of the operations that formed it. The first
+     *         bound catches capacitances that cancel to the last bits (observed: pivot exactly 0 on synthetic lost
+     *         angle references); the second one capacitances of exactly singular matrices computed from factors with
+     *         a large growth (a growth of 1e9 left noise around 3e-7 in the capacitance of an exactly singular 4x4
+     *         matrix, whose condition estimate through the corrected solves was then 1.2). The caller decides such
+     *         verdicts with a more robust factorization
      */
-    boolean prepare(Solver solver) {
+    boolean prepare(Solver solver, double noise) {
         if (w == null) {
             w = new double[MAX_RANK][size];
             v = new double[MAX_RANK][size];
@@ -126,7 +128,7 @@ final class LowRankCorrection {
                 lu[s * MAX_RANK + t] = (s == t ? 1 : 0) - ftw;
             }
         }
-        double tolerance = rank * 0x1.0p-52 * termMagnitude;
+        double tolerance = Math.max(rank * 0x1.0p-52, noise) * termMagnitude;
         for (int k = 0; k < rank; k++) {
             perm[k] = k;
         }

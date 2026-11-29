@@ -101,10 +101,10 @@ class SingularVerdictArbitrationTest {
                     f.factorize(a.entryMap(), m.values());
                     assertTrue(f.report().perturbedPivots() > 0, "order " + n);
                     boolean rescued = f.counters().getRescuedSingularVerdicts() == 1;
-                    // beyond the correction's rank (more than 8 perturbed pivots), refinement cannot correct the
-                    // perturbations and the fallback takes over without a static verdict
-                    boolean beyondRank = f.report().perturbedPivots() > LowRankCorrection.MAX_RANK;
-                    assertEquals(rescued || beyondRank, f.report().kind() == FactorizationReport.Kind.FALLBACK, "order " + n);
+                    // the fallback also replaces the static factorization when refinement cannot correct more than 8
+                    // perturbed pivots, or when the growth makes the static condition estimate unreliable
+                    assertEquals(f.counters().getFallbacks() == 1, f.report().kind() == FactorizationReport.Kind.FALLBACK, "order " + n);
+                    assertTrue(!rescued || f.counters().getFallbacks() == 1, "order " + n);
                     if (rescued) {
                         rescuedOrders.append(n).append(' ');
                     }
@@ -123,7 +123,7 @@ class SingularVerdictArbitrationTest {
         // the orders whose static verdict was singular, all rescued: which orders get a false verdict depends on the growth
         // of their static factors and on rounding (an effect of the kernel, not an invariant), pinned here so that a
         // change of the kernel or of the counters is noticed
-        assertEquals("6 7 8 9 6 7 8 9 ", rescuedOrders.toString());
+        assertEquals("3 4 5 6 7 8 9 3 4 5 6 7 8 9 ", rescuedOrders.toString());
     }
 
     /**
@@ -158,7 +158,7 @@ class SingularVerdictArbitrationTest {
                 f.factorize(a.entryMap(), initial);
                 f.factorize(a.entryMap(), values);
                 assertTrue(f.report().perturbedPivots() > 0);
-                assertTrue(f.report().conditionEstimate() < 1e6, "condition estimate " + f.report().conditionEstimate());
+                assertTrue(f.report().conditionEstimate() < 100, "condition estimate " + f.report().conditionEstimate()); // dense: 3.3
                 for (boolean transposed : new boolean[] {false, true}) {
                     double[] b = new double[n];
                     for (int i = 0; i < n; i++) {
@@ -171,25 +171,21 @@ class SingularVerdictArbitrationTest {
                         f.solve(x);
                     }
                     assertTrue(Accuracy.backwardError(d, x, b, transposed) <= R41);
-                    // the solution of the regular matrix (forward error bounded by the dense reference's accuracy)
-                    assertTrue(Accuracy.forwardError(x, Accuracy.reference(d, b, transposed)) <= 1e-10);
+                    // the solution of the regular matrix: forward error within 10 condcw eps (condition number 3.3)
+                    assertTrue(Accuracy.forwardError(x, Accuracy.reference(d, b, transposed)) <= 1e-14);
                 }
             }
         }
     }
 
     /**
-     * Random regular matrices: an analysis paired on a random permutation {@code P} whose entries dominate the values
-     * given to the analysis, then values where the entries of {@code P} are exactly zero on a random subset of the
-     * columns (at least one) and another permutation {@code Q} dominates every column (so that the matrix is regular and
-     * well conditioned: {@code A Q^T} is strictly diagonally dominant by columns). No singular verdict, and R41.
+     * Random case of {@link #randomRegularMatricesWithZeroedPivots()}: values given to the analysis (the entries of a
+     * random permutation {@code P} dominate), and regular values (exact zeros on the entries of {@code P} in a random
+     * subset of the columns, another permutation {@code Q} dominating every column), on the same pattern.
      */
-    @Test
-    void randomRegularMatricesWithZeroedPivots() {
-        Random random = new Random(5757);
-        int rescued = 0;
-        int perturbed = 0;
-        for (int trial = 0; trial < 1000; trial++) {
+    private record ZeroedPivotCase(double[][] initial, double[][] values, double[][] pattern, int[] q) {
+
+        static ZeroedPivotCase generate(Random random) {
             int n = 4 + random.nextInt(57);
             int[] p = RandomSystems.permutation(random, n);
             int[] q = RandomSystems.permutation(random, n);
@@ -228,10 +224,28 @@ class SingularVerdictArbitrationTest {
                     pattern[i][j] = structural[i][j] ? 1 : 0;
                 }
             }
-            CscMatrix a0 = onPattern(pattern, initial);
-            CscMatrix m = onPattern(pattern, d);
+            return new ZeroedPivotCase(initial, d, pattern, q);
+        }
+    }
+
+    /**
+     * Random regular matrices: an analysis paired on a random permutation {@code P} whose entries dominate the values
+     * given to the analysis, then values where the entries of {@code P} are exactly zero on a random subset of the
+     * columns (at least one) and another permutation {@code Q} dominates every column (so that the matrix is regular and
+     * well conditioned: {@code A Q^T} is strictly diagonally dominant by columns). No singular verdict, and R41.
+     */
+    @Test
+    void randomRegularMatricesWithZeroedPivots() {
+        Random random = new Random(5757);
+        int rescued = 0;
+        int perturbed = 0;
+        for (int trial = 0; trial < 1000; trial++) {
+            ZeroedPivotCase c = ZeroedPivotCase.generate(random);
+            CscMatrix a0 = onPattern(c.pattern(), c.initial());
+            CscMatrix m = onPattern(c.pattern(), c.values());
+            double[][] d = c.values();
             LuOptions options = OPTIONS[trial % 2];
-            LuAnalysis a = LuAnalysis.analyze(a0.pattern(), BlockStructure.none(n), options, a0.values());
+            LuAnalysis a = LuAnalysis.analyze(a0.pattern(), BlockStructure.none(d.length), options, a0.values());
             try (LuFactorization f = a.newFactorization()) {
                 f.factorize(a.entryMap(), m.values());
                 assertTrue(solveAndCheck(f, d, random, false) <= R41, "trial " + trial);
@@ -243,7 +257,71 @@ class SingularVerdictArbitrationTest {
         }
         // the zeroed pivots are perturbed in most trials, and the arbitration is exercised
         assertTrue(perturbed > 500, "perturbed " + perturbed);
-        assertTrue(rescued >= 10, "rescued " + rescued); // 27 of the 1000 trials
+        assertTrue(rescued >= 10, "rescued " + rescued);
+    }
+
+    /**
+     * The random cases of {@link #randomRegularMatricesWithZeroedPivots()} made singular, or near singular, by a rank-1
+     * change of one dominant entry {@code (q_j, j)}: {@code det(A + t e_i e_j^T) = det(A) (1 + t (A^-1)_ji)} vanishes for
+     * {@code t = -1 / (A^-1)_ji}, taken {@code (1 + delta)} times (cases found missing by the numerical review of D57).
+     * Near singular ({@code delta = 1e-6}): regular and solved to R41. Singular to rounding ({@code delta = 0}, dense
+     * condition numbers 1e16 to 4e17): 280 of 300 reported singular, by the static estimate, by the fallback's estimate
+     * or because threshold pivoting finds no pivot or cannot refine its solves; a singular verdict is never overruled by
+     * the fallback. Known limitation, pinned here and reported as an open issue: the 20 others are reported regular,
+     * mostly with condition estimates between 4e10 and 1e12 (the Hager-Higham estimator on solves this close to
+     * singular saturates below the threshold), one (trial 297, order 4, inverse entries of 2^52) with a static estimate
+     * of 1.2.
+     */
+    @Test
+    void randomSingularAndNearSingularMatricesWithZeroedPivots() {
+        Random random = new Random(5762);
+        int singular = 0;
+        StringBuilder missed = new StringBuilder();
+        for (int trial = 0; trial < 300; trial++) {
+            ZeroedPivotCase c = ZeroedPivotCase.generate(random);
+            double[][] d = c.values();
+            int n = d.length;
+            // (A^-1)_(j, q_j) for each column j, from the dense reference solves of A x = e_(q_j)
+            int jj = 0;
+            double best = 0;
+            for (int j = 0; j < n; j++) {
+                double[] e = new double[n];
+                e[c.q()[j]] = 1;
+                double inverseEntry = Accuracy.reference(d, e, false)[j];
+                if (Math.abs(inverseEntry) > Math.abs(best)) {
+                    best = inverseEntry;
+                    jj = j;
+                }
+            }
+            CscMatrix a0 = onPattern(c.pattern(), c.initial());
+            LuAnalysis a = LuAnalysis.analyze(a0.pattern(), BlockStructure.none(n), OPTIONS[trial % 2], a0.values());
+            for (double delta : new double[] {0, 1e-6}) {
+                double[][] dd = new double[n][];
+                for (int i = 0; i < n; i++) {
+                    dd[i] = d[i].clone();
+                }
+                dd[c.q()[jj]][jj] -= (1 + delta) / best;
+                CscMatrix m = onPattern(c.pattern(), dd);
+                try (LuFactorization f = a.newFactorization()) {
+                    if (delta == 0) {
+                        try {
+                            f.factorize(a.entryMap(), m.values());
+                            // known limitation (open issue, see above)
+                            missed.append(trial).append(' ');
+                        } catch (SingularMatrixException e) {
+                            assertEquals(0, f.counters().getRescuedSingularVerdicts(), "trial " + trial);
+                            singular++;
+                        }
+                    } else {
+                        f.factorize(a.entryMap(), m.values());
+                        assertTrue(solveAndCheck(f, dd, random, false) <= R41, "trial " + trial);
+                        assertTrue(solveAndCheck(f, dd, random, true) <= R41, "trial " + trial);
+                    }
+                }
+            }
+        }
+        assertEquals("5 59 73 80 89 99 103 153 189 190 196 216 228 241 267 277 283 292 296 297 ", missed.toString());
+        assertEquals(280, singular);
     }
 
     /**
@@ -323,6 +401,92 @@ class SingularVerdictArbitrationTest {
             assertEquals(6 + LuFactorization.STICKY_RESCUES, c.getRescuedSingularVerdicts());
             assertEquals(3, c.getDirectFallbacks());
             assertTrue(solveAndCheck(f, d, random, false) <= R41);
+        }
+    }
+
+    /**
+     * A reference factorization that ended on the fallback is factorized again by the restore (its static factors are
+     * not those its solves used): with forced fallbacks, the restored factorization is a fallback again.
+     */
+    @Test
+    void restoreOfAFallbackReference() {
+        double[][] d = {{4, 1, 0}, {1, 4, 1}, {0, 1, 4}};
+        double[][] other = {{5, 1, 0}, {1, 5, 1}, {0, 1, 5}};
+        CscMatrix m = LuFactorizationTest.matrix(d);
+        CscMatrix o = LuFactorizationTest.matrix(other);
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.none(3), LuOptions.builder().forceFallback(true).build());
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(a.entryMap(), m.values());
+            assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
+            f.factorize(a.entryMap(), o.values());
+            f.restoreReference();
+            assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
+            assertEquals(3, f.counters().getFallbacks());
+            assertTrue(solveAndCheck(f, d, new Random(5760), false) <= R41);
+            f.factorizePartial(a.entryMap(), o.values(), null, 0);
+            assertEquals(FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, f.report().kind());
+            assertEquals(1, f.counters().getPartialRequestedFullPerformed());
+        }
+    }
+
+    /**
+     * Exactly singular matrix (row 2 = 3 row 0 + row 1) whose zero pivot is perturbed, with factors of growth 2e7: the
+     * correction is accepted, but the refinement of the static estimate's solves does not converge (static estimate
+     * 1.2e10 without refinement): the fallback decides, and finds an exactly zero pivot.
+     */
+    @Test
+    void singularMatrixWithLargeGrowthIsDecidedByTheFallback() {
+        double[][] d = {
+            {3, 55001843, 37735147},
+            {58597449, 0, 17454412},
+            {58597458, 165005529, 130659853},
+        };
+        CscMatrix m = LuFactorizationTest.matrix(d);
+        int[] identity = {0, 1, 2};
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.of(identity, identity), LuOptions.DEFAULT);
+        try (LuFactorization f = a.newFactorization()) {
+            SingularMatrixException e = assertThrows(SingularMatrixException.class, () -> f.factorize(a.entryMap(), m.values()));
+            assertTrue(e.getMessage().contains("threshold pivoting"), e.getMessage());
+            assertEquals(0, f.counters().getRescuedSingularVerdicts());
+        }
+    }
+
+    /**
+     * Regular matrix whose static condition estimate (4e8) the growth of its factors (5e7, from a small first pivot)
+     * makes unreliable ({@code eps x growth x estimate} about 4): the fallback decides, regular, and solves to R41.
+     */
+    @Test
+    void unreliableRegularStaticEstimateIsDecidedByTheFallback() {
+        double[][] d = {
+            {2e-8, 1, 0, 0},
+            {1, 1, 0, 0},
+            {0, 0, 1, 1},
+            {0, 0, 1, 1 + 1e-8},
+        };
+        CscMatrix m = LuFactorizationTest.matrix(d);
+        int[] identity = {0, 1, 2, 3};
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.of(identity, identity), LuFactorizationTest.SCALAR);
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorize(a.entryMap(), m.values());
+            assertEquals(1, f.counters().getUnreliableEstimateFallbacks());
+            assertEquals(FactorizationReport.Kind.FALLBACK, f.report().kind());
+            assertTrue(f.report().conditionEstimate() > 1e8 && f.report().conditionEstimate() < 1e10, "estimate " + f.report().conditionEstimate());
+            Random random = new Random(5761);
+            assertTrue(solveAndCheck(f, d, random, false) <= R41);
+            assertTrue(solveAndCheck(f, d, random, true) <= R41);
+        }
+    }
+
+    /** A 1x1 matrix with a subnormal value is regular and solved (power-of-2 scaling brings it to 1). */
+    @Test
+    void subnormalScalar() {
+        CscMatrix m = LuFactorizationTest.matrix(new double[][] {{Double.MIN_VALUE * 3}});
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.none(1), LuOptions.DEFAULT);
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorize(a.entryMap(), m.values());
+            double[] x = {Double.MIN_VALUE * 6};
+            f.solve(x);
+            assertEquals(2, x[0], 1e-15);
         }
     }
 }

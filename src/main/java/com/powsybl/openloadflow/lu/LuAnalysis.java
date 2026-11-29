@@ -202,6 +202,13 @@ public final class LuAnalysis {
     }
 
     /**
+     * Creates a numeric factorization object for the matrices of this analysis, with its own workspaces.
+     */
+    public LuFactorization newFactorization() {
+        return new LuFactorization(this);
+    }
+
+    /**
      * Returns the entry map of the analysed pattern.
      */
     public EntryMap entryMap() {

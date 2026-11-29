@@ -14,16 +14,15 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Reuse of the scale factors of the reference without copying them: the factors and the caller numbering remember
- * whether they hold the reference scaling ({@link Factors#referenceScaled}). A stale flag would silently factorize with
- * other scale factors, hence these random sequences of reference, full, partial, Newton and restore factorizations,
- * checking after each step that the flags hold, and that every factorization with a reference (factors, scale factors
- * and solutions) is bitwise the one of a new object factorizing the same reference then the same values (requirement
- * R17).
+ * Random sequences of reference, full, partial, Newton and restore factorizations on one object: every factorization
+ * with a reference (factors, scale factors and solutions) is bitwise the one of a new object factorizing the same
+ * reference then the same values, so that security and sensitivity analyses do not depend on the order of the
+ * contingencies. The factors and scale factors are compared too: the scaling is by powers of 2, so other scale factors
+ * can give the same solutions.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
-class ReferenceScalingReuseTest {
+class SequenceHistoryIndependenceTest {
 
     private static final int BUSES = 120;
 
@@ -95,7 +94,7 @@ class ReferenceScalingReuseTest {
     }
 
     @Test
-    void randomSequencesKeepTheReferenceScalingFlagsTrue() {
+    void factorizationsWithAReferenceDoNotDependOnTheSequence() {
         double[][] dense = SyntheticGrids.acJacobian(NETWORK, new Random(71), 0.5, 1, new boolean[BUSES]);
         CscMatrix matrix = SyntheticGrids.sparse(dense);
         CscPattern pattern = matrix.pattern();
@@ -137,7 +136,6 @@ class ReferenceScalingReuseTest {
                         f.refactorize(map, v);
                         kinds[5]++;
                     }
-                    assertTrue(f.referenceScaledFlagsHold(), context);
                     if (v != null) {
                         // partial and refactorizations depend on the values and the reference only
                         try (LuFactorization fresh = analysis.newFactorization()) {

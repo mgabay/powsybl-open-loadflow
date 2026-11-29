@@ -129,14 +129,6 @@ public final class LuFactorization implements AutoCloseable {
      */
     private Factors secondaryFactors;
 
-    /**
-     * Whether {@link #rowScale} and {@link #colScale} hold the scale factors of the reference (as
-     * {@link Factors#referenceScaled} for the factors): the Newton iterations of a contingency use the reference scaling
-     * at each factorization, and the copies they would otherwise make cost 4 to 11% of such a refactorization on RTE
-     * 6515 (measured).
-     */
-    private boolean callerReferenceScaled;
-
     private final LuCounters counters = new LuCounters();
 
     /** Solve vector in slot numbering. */
@@ -337,7 +329,7 @@ public final class LuFactorization implements AutoCloseable {
     private void factorizeFull(EntryMap map, double[] values, boolean referenceScaling) {
         int nnz = map.summedPattern.nonZeroCount();
         long start = System.nanoTime();
-        useFactorsForFullFactorization(referenceScaling);
+        useFactorsForFullFactorization();
         if (referenceScaling) {
             useReferenceScaling(map);
         }
@@ -437,18 +429,11 @@ public final class LuFactorization implements AutoCloseable {
      * if it had been scaled.
      */
     private void useReferenceScaling(EntryMap map) {
-        // usually already there: the previous Newton iteration of the contingency used them too
-        if (!factors.referenceScaled) {
-            System.arraycopy(reference.slotRowScale, 0, factors.rowScale, 0, factors.rowScale.length);
-            System.arraycopy(reference.slotColScale, 0, factors.colScale, 0, factors.colScale.length);
-            System.arraycopy(reference.colMaxScaled, 0, factors.colMaxScaled, 0, factors.colMaxScaled.length);
-            factors.referenceScaled = true;
-        }
-        if (!callerReferenceScaled) {
-            System.arraycopy(reference.rowScale, 0, rowScale, 0, rowScale.length);
-            System.arraycopy(reference.colScale, 0, colScale, 0, colScale.length);
-            callerReferenceScaled = true;
-        }
+        System.arraycopy(reference.slotRowScale, 0, factors.rowScale, 0, factors.rowScale.length);
+        System.arraycopy(reference.slotColScale, 0, factors.colScale, 0, factors.colScale.length);
+        System.arraycopy(reference.colMaxScaled, 0, factors.colMaxScaled, 0, factors.colMaxScaled.length);
+        System.arraycopy(reference.rowScale, 0, rowScale, 0, rowScale.length);
+        System.arraycopy(reference.colScale, 0, colScale, 0, colScale.length);
         scaled = true;
         scaledMap = map;
     }
@@ -763,7 +748,6 @@ public final class LuFactorization implements AutoCloseable {
         double[] summed = summedValues(map, values);
         int nnz = map.summedPattern.nonZeroCount();
         referenceMap = null;
-        clearReferenceScaled();
         resetRescues();
         // fresh scale factors: the reference, hence the analysis built on it, does not depend on what this object
         // factorized before; factorized in the primary factors, from which the reference is copied
@@ -775,8 +759,6 @@ public final class LuFactorization implements AutoCloseable {
         }
         System.arraycopy(summed, 0, referenceValues, 0, nnz);
         reference.copyFrom(this);
-        factors.referenceScaled = true;
-        callerReferenceScaled = true;
         referenceMap = map;
         workingState = CLEAN;
         counters.referenceFactorizations++;
@@ -994,8 +976,6 @@ public final class LuFactorization implements AutoCloseable {
      * factorization is the reference's with those recomputed), as {@link #computeScaling} does for all.
      */
     private void rescaleChangedBlocks(CscPattern pattern, double[] values, int changed) {
-        factors.referenceScaled = false;
-        callerReferenceScaled = false;
         int s = analysis.s;
         int shift = s - 1;
         int[] colStart = pattern.colStart;
@@ -1159,10 +1139,8 @@ public final class LuFactorization implements AutoCloseable {
             // them; the scale factors in caller numbering, shared by both buffers, are those of the reference once the
             // dirty blocks are restored
             factors = primaryFactors;
-            if (!callerReferenceScaled) {
-                System.arraycopy(reference.rowScale, 0, rowScale, 0, rowScale.length);
-                System.arraycopy(reference.colScale, 0, colScale, 0, colScale.length);
-            }
+            System.arraycopy(reference.rowScale, 0, rowScale, 0, rowScale.length);
+            System.arraycopy(reference.colScale, 0, colScale, 0, colScale.length);
         }
         if (workingState == DIRTY_ALL) {
             reference.copyTo(this);
@@ -1170,57 +1148,24 @@ public final class LuFactorization implements AutoCloseable {
             reference.copyBlocksTo(this, dirtyBlocks, dirtyCount);
         }
         workingState = CLEAN;
-        // the primary factors equal the reference's, and the caller scale factors too (copied above, or changed on the
-        // rows and columns of the dirty blocks only, restored with them)
-        primaryFactors.referenceScaled = true;
-        callerReferenceScaled = true;
     }
 
     /**
      * Chooses the factors of a full factorization: the second buffer when the primary factors are worth keeping (a
      * reference exists and they differ from it on a few blocks at most), with the scale factors of the last
-     * factorization (reused by the full factorization) unless those of the reference follow; the current
-     * factors otherwise.
+     * factorization (reused by the full factorization); the current factors otherwise.
      */
-    private void useFactorsForFullFactorization(boolean referenceScaling) {
+    private void useFactorsForFullFactorization() {
         if (factors != primaryFactors || referenceMap == null || workingState == DIRTY_ALL) {
             return;
         }
         if (secondaryFactors == null) {
             secondaryFactors = new Factors(analysis.symbolic, analysis.s);
         }
-        if (!referenceScaling) {
-            System.arraycopy(primaryFactors.rowScale, 0, secondaryFactors.rowScale, 0, primaryFactors.rowScale.length);
-            System.arraycopy(primaryFactors.colScale, 0, secondaryFactors.colScale, 0, primaryFactors.colScale.length);
-            System.arraycopy(primaryFactors.colMaxScaled, 0, secondaryFactors.colMaxScaled, 0, primaryFactors.colMaxScaled.length);
-            secondaryFactors.referenceScaled = primaryFactors.referenceScaled;
-        }
+        System.arraycopy(primaryFactors.rowScale, 0, secondaryFactors.rowScale, 0, primaryFactors.rowScale.length);
+        System.arraycopy(primaryFactors.colScale, 0, secondaryFactors.colScale, 0, primaryFactors.colScale.length);
+        System.arraycopy(primaryFactors.colMaxScaled, 0, secondaryFactors.colMaxScaled, 0, primaryFactors.colMaxScaled.length);
         factors = secondaryFactors;
-    }
-
-    /** Forgets that scale factors hold those of the reference (a new reference is being factorized). */
-    private void clearReferenceScaled() {
-        primaryFactors.referenceScaled = false;
-        if (secondaryFactors != null) {
-            secondaryFactors.referenceScaled = false;
-        }
-        callerReferenceScaled = false;
-    }
-
-    /**
-     * Whether the scale factors flagged as those of the reference ({@link Factors#referenceScaled},
-     * {@link #callerReferenceScaled}) are bitwise those of the reference (tests: a stale flag would silently factorize
-     * with other scale factors).
-     */
-    boolean referenceScaledFlagsHold() {
-        return holdsReferenceScaling(primaryFactors) && holdsReferenceScaling(secondaryFactors)
-                && (!callerReferenceScaled || reference.rowScale != null && Arrays.equals(rowScale, reference.rowScale)
-                    && Arrays.equals(colScale, reference.colScale));
-    }
-
-    private boolean holdsReferenceScaling(Factors f) {
-        return f == null || !f.referenceScaled || reference.slotRowScale != null && Arrays.equals(f.rowScale, reference.slotRowScale)
-                && Arrays.equals(f.colScale, reference.slotColScale) && Arrays.equals(f.colMaxScaled, reference.colMaxScaled);
     }
 
     /** Records that the primary factors may differ from the reference anywhere, if they are the current ones. */
@@ -1280,8 +1225,6 @@ public final class LuFactorization implements AutoCloseable {
      * those of the equilibrated matrix. Zero or non-finite rows and columns get a factor 1.
      */
     private void computeScaling(CscPattern pattern, double[] values) {
-        factors.referenceScaled = false;
-        callerReferenceScaled = false;
         int n = pattern.n;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;

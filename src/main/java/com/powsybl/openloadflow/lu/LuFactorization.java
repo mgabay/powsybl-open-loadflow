@@ -112,7 +112,22 @@ public final class LuFactorization implements AutoCloseable {
 
     private final NumericKernel kernel;
 
-    private final Factors factors;
+    /**
+     * Factors of the current factorization: {@link #primaryFactors}, or {@link #secondaryFactors} for the full
+     * factorizations done while the primary ones are kept close to the reference (see {@link #factorize}).
+     */
+    private Factors factors;
+
+    /** Factors of the reference, partial and restored factorizations (and of full ones without reference). */
+    private final Factors primaryFactors;
+
+    /**
+     * Second working buffer, allocated at first use (one more set of factors): the full factorizations that follow a
+     * partial factorization or a restore (the Newton-Raphson iterations of a contingency) go there, so that the primary
+     * factors keep differing from the reference on the blocks of the partial factorization only, and the next partial
+     * factorization or restore copies back these blocks rather than all the factors.
+     */
+    private Factors secondaryFactors;
 
     private final LuCounters counters = new LuCounters();
 
@@ -164,7 +179,8 @@ public final class LuFactorization implements AutoCloseable {
      */
     static final double MAX_PARTIAL_WORK_FRACTION = 0.6;
 
-    // working state relative to the reference: equal, different on dirtyBlocks only, or different anywhere
+    // working state of the primary factors relative to the reference: equal, different on dirtyBlocks only, or
+    // different anywhere
     private static final int CLEAN = 0;
     private static final int DIRTY_ON = 1;
     private static final int DIRTY_ALL = 2;
@@ -242,7 +258,8 @@ public final class LuFactorization implements AutoCloseable {
         this.analysis = analysis;
         this.options = analysis.options;
         this.kernel = analysis.s == 2 ? new Block2Kernel() : new Block1Kernel();
-        this.factors = new Factors(analysis.symbolic, analysis.s);
+        this.primaryFactors = new Factors(analysis.symbolic, analysis.s);
+        this.factors = primaryFactors;
         this.y = new double[analysis.s * analysis.blockCount];
         this.colMax = new double[analysis.n];
         this.rowMaxBits = new long[analysis.n];
@@ -281,8 +298,9 @@ public final class LuFactorization implements AutoCloseable {
         checkOpen();
         int nnz = checkValues(map, values);
         long start = System.nanoTime();
+        useFactorsForFullFactorization();
         boolean rescaled = beginFactorization(map, values, false);
-        workingState = DIRTY_ALL;
+        markPrimaryDirty();
         lastKind = FactorizationReport.Kind.FULL;
         lastChangedFraction = 1;
         int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), allBlocks, allBlocks.length);
@@ -580,7 +598,9 @@ public final class LuFactorization implements AutoCloseable {
      * converged base state, which the base load flow itself never factorizes (it stops after the last update).
      * <p>
      * Copies the factors, the per-column indicators, the scale factors and the values (about 3 times the size of the
-     * factors, allocated at the first call).
+     * factors, allocated at the first call). The full factorizations that follow a partial factorization or a restore
+     * then use a second set of factors (allocated at their first use), so that the next partial factorization or
+     * restore copies back the blocks of the previous partial factorization only.
      *
      * @throws SingularMatrixException as {@link #factorize}; there is then no reference
      * @throws NonFiniteValueException as {@link #factorize}; there is then no reference
@@ -590,8 +610,9 @@ public final class LuFactorization implements AutoCloseable {
         int nnz = checkValues(map, values);
         referenceMap = null;
         // fresh scale factors: the reference, hence the analysis built on it, does not depend on what this object
-        // factorized before (decision 16)
+        // factorized before (decision 16); factorized in the primary factors, from which the reference is copied
         scaled = false;
+        factors = primaryFactors;
         factorize(map, values);
         if (referenceValues == null || referenceValues.length < nnz) {
             referenceValues = new double[nnz];
@@ -716,7 +737,7 @@ public final class LuFactorization implements AutoCloseable {
         counters.partialPathBlocks += pathCount;
     }
 
-    /** Full factorization instead of a partial one, with the current (reference or mixed) scale factors kept. */
+    /** Full factorization instead of a partial one, with fresh scale factors. */
     private void fullInsteadOfPartial(EntryMap map, double[] values) {
         counters.partialRequestedFullPerformed++;
         // fresh scale factors, as for the reference: the result depends on the values only, not on what this object
@@ -958,14 +979,50 @@ public final class LuFactorization implements AutoCloseable {
         counters.restores++;
     }
 
-    /** Copies back the reference into the working arrays where they differ (dirty tracking). */
+    /**
+     * Makes the primary factors current, then copies back the reference into them where they differ (dirty
+     * tracking).
+     */
     private void restoreWorkingState() {
+        if (factors != primaryFactors) {
+            // back from the second buffer: the primary factors are as the last partial factorization or restore left
+            // them; the scale factors in caller numbering, shared by both buffers, are those of the reference once the
+            // dirty blocks are restored
+            factors = primaryFactors;
+            System.arraycopy(reference.rowScale, 0, rowScale, 0, rowScale.length);
+            System.arraycopy(reference.colScale, 0, colScale, 0, colScale.length);
+        }
         if (workingState == DIRTY_ALL) {
             reference.copyTo(this);
         } else if (workingState == DIRTY_ON) {
             reference.copyBlocksTo(this, dirtyBlocks, dirtyCount);
         }
         workingState = CLEAN;
+    }
+
+    /**
+     * Chooses the factors of a full factorization: the second buffer when the primary factors are worth keeping (a
+     * reference exists and they differ from it on a few blocks at most), with the scale factors of the last
+     * factorization (reused by the full factorization, decision D18); the current factors otherwise.
+     */
+    private void useFactorsForFullFactorization() {
+        if (factors != primaryFactors || referenceMap == null || workingState == DIRTY_ALL) {
+            return;
+        }
+        if (secondaryFactors == null) {
+            secondaryFactors = new Factors(analysis.symbolic, analysis.s);
+        }
+        System.arraycopy(primaryFactors.rowScale, 0, secondaryFactors.rowScale, 0, primaryFactors.rowScale.length);
+        System.arraycopy(primaryFactors.colScale, 0, secondaryFactors.colScale, 0, primaryFactors.colScale.length);
+        System.arraycopy(primaryFactors.colMaxScaled, 0, secondaryFactors.colMaxScaled, 0, primaryFactors.colMaxScaled.length);
+        factors = secondaryFactors;
+    }
+
+    /** Records that the primary factors may differ from the reference anywhere, if they are the current ones. */
+    private void markPrimaryDirty() {
+        if (factors == primaryFactors) {
+            workingState = DIRTY_ALL;
+        }
     }
 
     private void ensurePartialWorkspaces() {
@@ -1003,7 +1060,7 @@ public final class LuFactorization implements AutoCloseable {
     private void fail(long start) {
         // the kernel may have stopped early: clear its work vector, and recompute the scale factors next time
         Arrays.fill(factors.work, 0);
-        workingState = DIRTY_ALL;
+        markPrimaryDirty();
         scaled = false;
         snapshotValid = false;
         counters.failedFactorizations++;
@@ -1562,7 +1619,7 @@ public final class LuFactorization implements AutoCloseable {
         computeScaling(currentPattern(), snapshot);
         scaled = true;
         scaledMap = currentMap;
-        workingState = DIRTY_ALL;
+        markPrimaryDirty();
         PivotingLu lu = PivotingLu.factorize(currentPattern(), snapshot, columnOrder, preferredRow, rowScale, colScale);
         if (lu == null) {
             double[][] targets = {factors.rowScale, factors.colScale, factors.colMaxScaled, rowScale, colScale};
@@ -1871,7 +1928,7 @@ public final class LuFactorization implements AutoCloseable {
         }
     }
 
-    /** The numeric state (tests). */
+    /** The numeric state of the current factorization (tests): the primary or the second set of factors. */
     Factors factors() {
         return factors;
     }

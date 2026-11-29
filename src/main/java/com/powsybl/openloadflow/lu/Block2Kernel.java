@@ -33,7 +33,7 @@ package com.powsybl.openloadflow.lu;
 final class Block2Kernel implements NumericKernel {
 
     @Override
-    public int factorize(Factors f, EntryMap map, double[] values, double perturbationThreshold, boolean perturbation) {
+    public int factorize(Factors f, EntryMap map, double[] values, double perturbationThreshold, boolean perturbation, int[] blocks, int count) {
         final Symbolic sym = f.symbolic;
         final int nb = sym.blockCount;
         final int[] lColStart = sym.lColStart;
@@ -60,7 +60,9 @@ final class Block2Kernel implements NumericKernel {
         double acc = 0;
         f.perturbed = 0;
         f.perturbations.clear();
-        for (int j = 0; j < nb; j++) {
+        final int end = blocks == null ? nb : count;
+        for (int t0 = 0; t0 < end; t0++) {
+            final int j = blocks == null ? t0 : blocks[t0];
             for (int q = colEntryStart[j]; q < colEntryStart[j + 1]; q++) {
                 x[dest[q]] += values[entry[q]];
             }
@@ -156,7 +158,9 @@ final class Block2Kernel implements NumericKernel {
                 f.perturbed++;
                 u = perturbedU;
             }
-            minPivot = Math.min(minPivot, Math.min(scaledA, scaledU));
+            final double columnPivot = Math.min(scaledA, scaledU);
+            f.colMinPivot[j] = columnPivot;
+            minPivot = Math.min(minPivot, columnPivot);
             swaps += p;
             colMaxU[2 * j] = Math.max(Double.longBitsToDouble(uMax0), Math.abs(a) * scaleA);
             colMaxU[2 * j + 1] = Math.max(Double.longBitsToDouble(uMax1), Math.max(Math.abs(b) * rp, Math.abs(u) * rq) * c1);
@@ -173,6 +177,7 @@ final class Block2Kernel implements NumericKernel {
             final double invR1 = 1 / r1;
             final int op = 2 * p;
             final int oq = 2 * q;
+            long colLBits = 0;
             for (int t = lColStart[j]; t < lColStart[j + 1]; t++) {
                 final int i = lBlockRow[t];
                 final int xi = 4 * i;
@@ -196,9 +201,11 @@ final class Block2Kernel implements NumericKernel {
                 acc += 0 * (l0 + l1 + l2 + l3);
                 final double ri0 = rs[2 * i];
                 final double ri1 = rs[2 * i + 1];
-                maxLBits = Math.max(maxLBits, Math.max(Math.max(bits(Math.abs(l0) * ri0 * invR0), bits(Math.abs(l1) * ri1 * invR0)),
+                colLBits = Math.max(colLBits, Math.max(Math.max(bits(Math.abs(l0) * ri0 * invR0), bits(Math.abs(l1) * ri1 * invR0)),
                         Math.max(bits(Math.abs(l2) * ri0 * invR1), bits(Math.abs(l3) * ri1 * invR1))));
             }
+            f.colMaxL[j] = Double.longBitsToDouble(colLBits);
+            maxLBits = Math.max(maxLBits, colLBits);
         }
         f.minPivot = minPivot;
         f.maxL = Double.longBitsToDouble(maxLBits);
@@ -219,6 +226,26 @@ final class Block2Kernel implements NumericKernel {
      */
     private static long bits(double magnitude) {
         return Double.doubleToRawLongBits(magnitude);
+    }
+
+    @Override
+    public void refreshMaxL(Factors f, int k) {
+        final int[] lColStart = f.symbolic.lColStart;
+        final int[] lBlockRow = f.symbolic.lBlockRow;
+        final double[] lx = f.lx;
+        final double[] rs = f.rowScale;
+        final double invR0 = 1 / rs[2 * k];
+        final double invR1 = 1 / rs[2 * k + 1];
+        long colLBits = 0;
+        for (int t = lColStart[k]; t < lColStart[k + 1]; t++) {
+            final int i = lBlockRow[t];
+            final int l = 4 * t;
+            final double ri0 = rs[2 * i];
+            final double ri1 = rs[2 * i + 1];
+            colLBits = Math.max(colLBits, Math.max(Math.max(bits(Math.abs(lx[l]) * ri0 * invR0), bits(Math.abs(lx[l + 1]) * ri1 * invR0)),
+                    Math.max(bits(Math.abs(lx[l + 2]) * ri0 * invR1), bits(Math.abs(lx[l + 3]) * ri1 * invR1))));
+        }
+        f.colMaxL[k] = Double.longBitsToDouble(colLBits);
     }
 
     @Override

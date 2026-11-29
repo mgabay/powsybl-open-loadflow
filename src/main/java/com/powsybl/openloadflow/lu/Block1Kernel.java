@@ -27,7 +27,7 @@ package com.powsybl.openloadflow.lu;
 final class Block1Kernel implements NumericKernel {
 
     @Override
-    public int factorize(Factors f, EntryMap map, double[] values, double perturbationThreshold, boolean perturbation) {
+    public int factorize(Factors f, EntryMap map, double[] values, double perturbationThreshold, boolean perturbation, int[] blocks, int count) {
         final Symbolic sym = f.symbolic;
         final int nb = sym.blockCount;
         final int[] lColStart = sym.lColStart;
@@ -50,7 +50,9 @@ final class Block1Kernel implements NumericKernel {
         double acc = 0;
         f.perturbed = 0;
         f.perturbations.clear();
-        for (int j = 0; j < nb; j++) {
+        final int end = blocks == null ? nb : count;
+        for (int t0 = 0; t0 < end; t0++) {
+            final int j = blocks == null ? t0 : blocks[t0];
             for (int q = colEntryStart[j]; q < colEntryStart[j + 1]; q++) {
                 x[dest[q]] += values[entry[q]];
             }
@@ -76,6 +78,7 @@ final class Block1Kernel implements NumericKernel {
             }
             final double scale = rs[j] * cj;
             final double scaled = Math.abs(pivot) * scale;
+            f.colMinPivot[j] = scaled;
             minPivot = Math.min(minPivot, scaled);
             if (scaled < perturbationThreshold) {
                 if (!perturbation) {
@@ -92,6 +95,7 @@ final class Block1Kernel implements NumericKernel {
             d[j] = inv;
             acc += 0 * inv; // the reciprocal of a subnormal pivot overflows
             final double invRj = 1 / rs[j];
+            double colL = 0;
             for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
                 final int i = lBlockRow[p];
                 final double l = x[i] * inv;
@@ -99,8 +103,10 @@ final class Block1Kernel implements NumericKernel {
                 lx[p] = l;
                 acc += 0 * l;
                 final double m = Math.abs(l) * rs[i] * invRj;
-                maxL = m > maxL ? m : maxL;
+                colL = m > colL ? m : colL;
             }
+            f.colMaxL[j] = colL;
+            maxL = colL > maxL ? colL : maxL;
         }
         f.minPivot = minPivot;
         f.maxL = maxL;
@@ -110,6 +116,21 @@ final class Block1Kernel implements NumericKernel {
             return Factors.NON_FINITE;
         }
         return Factors.OK;
+    }
+
+    @Override
+    public void refreshMaxL(Factors f, int k) {
+        final int[] lColStart = f.symbolic.lColStart;
+        final int[] lBlockRow = f.symbolic.lBlockRow;
+        final double[] lx = f.lx;
+        final double[] rs = f.rowScale;
+        final double invRk = 1 / rs[k];
+        double colL = 0;
+        for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
+            final double m = Math.abs(lx[p]) * rs[lBlockRow[p]] * invRk;
+            colL = m > colL ? m : colL;
+        }
+        f.colMaxL[k] = colL;
     }
 
     @Override

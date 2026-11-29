@@ -116,6 +116,37 @@ public final class LuFactorization implements AutoCloseable {
     private int[] backwardBlocks;
     private double[] sparseDense;
 
+    /**
+     * Above this fraction of the work of a factorization on the elimination tree paths, a partial factorization is
+     * replaced by a full one (decision D25): the comparison with the reference and the restore are then no longer
+     * paid back.
+     */
+    static final double MAX_PARTIAL_WORK_FRACTION = 0.6;
+
+    // working state relative to the reference: equal, different on dirtyBlocks only, or different anywhere
+    private static final int CLEAN = 0;
+    private static final int DIRTY_ON = 1;
+    private static final int DIRTY_ALL = 2;
+
+    private int workingState = DIRTY_ALL;
+
+    /** Map and values of the reference factorization, null map if none. */
+    private EntryMap referenceMap;
+    private double[] referenceValues;
+
+    private final ReferenceState reference = new ReferenceState();
+
+    // partial factorization workspaces, allocated at first use: changed blocks, path blocks, dirty blocks, column work
+    private int[] changedList;
+    private int[] pathBlocks;
+    private int[] dirtyBlocks;
+    private int dirtyCount;
+    private double[] columnWork;
+    private double totalWork;
+
+    private FactorizationReport.Kind lastKind = FactorizationReport.Kind.FULL;
+    private double lastChangedFraction = 1;
+
     // multiple right-hand side workspaces, allocated at first use: interleaved panel and one column
     private double[] panel;
     private double[] column;
@@ -167,6 +198,18 @@ public final class LuFactorization implements AutoCloseable {
      */
     public void factorize(EntryMap map, double[] values) {
         checkOpen();
+        int nnz = checkValues(map, values);
+        long start = System.nanoTime();
+        beginFactorization(map, values, false);
+        workingState = DIRTY_ALL;
+        lastKind = FactorizationReport.Kind.FULL;
+        lastChangedFraction = 1;
+        int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), null, 0);
+        completeFactorization(values, nnz, start, status);
+    }
+
+    /** Validates a map and its values, returns the number of entries. */
+    private int checkValues(EntryMap map, double[] values) {
         Objects.requireNonNull(map);
         Objects.requireNonNull(values);
         if (map.owner != analysis.symbolic) {
@@ -176,18 +219,28 @@ public final class LuFactorization implements AutoCloseable {
         if (values.length < nnz) {
             throw new IllegalArgumentException("Value array too short: " + values.length + " < " + nnz);
         }
-        long start = System.nanoTime();
+        return nnz;
+    }
+
+    /**
+     * State reset before a factorization, scale factors (D18) unless kept: a partial factorization computes those of
+     * its changed blocks itself.
+     */
+    private void beginFactorization(EntryMap map, double[] values, boolean keepScaling) {
         factorized = false;
         snapshotValid = false;
         conditionEstimate = Double.NaN;
-        if (!scaled || options.rescaleEveryFactorization() || map != scaledMap) {
+        if (!keepScaling && (!scaled || options.rescaleEveryFactorization() || map != scaledMap)) {
             // scale factors depend on the pattern: recomputed after an entry map change (decision D18)
             computeScaling(map.pattern, values);
             scaled = true;
             scaledMap = map;
         }
         currentMap = map;
-        int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation());
+    }
+
+    /** Status of the kernel, perturbation correction, refinement trigger and singularity verdict, counters. */
+    private void completeFactorization(double[] values, int nnz, long start, int status) {
         if (status != Factors.OK) {
             fail(start);
             if (status == Factors.TINY_PIVOT) {
@@ -261,9 +314,352 @@ public final class LuFactorization implements AutoCloseable {
         }
     }
 
+    /**
+     * Factorizes the values of the reference state and keeps a copy of the factors (decisions D26 and D28 of the
+     * design): the reference of later partial factorizations ({@link #factorizePartial}) and of
+     * {@link #restoreReference()}. In a security or sensitivity analysis, the reference is the Jacobian of the
+     * converged base state, which the base load flow itself never factorizes (it stops after the last update).
+     * <p>
+     * Copies the factors, the per-column indicators, the scale factors and the values (about 3 times the size of the
+     * factors, allocated at the first call).
+     *
+     * @throws SingularMatrixException as {@link #factorize}; there is then no reference
+     * @throws NonFiniteValueException as {@link #factorize}; there is then no reference
+     */
+    public void factorizeReference(EntryMap map, double[] values) {
+        checkOpen();
+        int nnz = checkValues(map, values);
+        referenceMap = null;
+        factorize(map, values);
+        if (referenceValues == null || referenceValues.length < nnz) {
+            referenceValues = new double[nnz];
+        }
+        System.arraycopy(values, 0, referenceValues, 0, nnz);
+        reference.copyFrom(this);
+        referenceMap = map;
+        workingState = CLEAN;
+        counters.referenceFactorizations++;
+    }
+
+    /**
+     * Factorizes new values by recomputing only what changed relative to the reference factorization (decision D25 of
+     * the design, requirement R7).
+     * <p>
+     * The changed entries are found by comparing the values with those of the reference (bit for bit, so that values
+     * recomputed identically count as unchanged). Each changed entry marks the earlier, in elimination order, of its
+     * block row and block column; the block columns to recompute are the union of the elimination tree paths from
+     * these blocks to the roots (all the others depend only on unchanged data). The scale factors of the rows and
+     * columns of the changed blocks are recomputed, the others are those of the reference (also those of an unchanged
+     * block sharing a changed entry, whose maximum may have changed: the scaling can differ from a full recomputation,
+     * which only steers pivot choices and indicators). The result is bitwise the factorization {@link #factorize} would
+     * compute with the same scale factors.
+     * <p>
+     * A full factorization is done instead, and reported as such ({@link FactorizationReport.Kind#PARTIAL_REQUESTED_FULL_PERFORMED}),
+     * when there is no reference for this map, when the paths carry more than 60% of the work of a factorization, or
+     * when the reference or the new factorization has perturbed pivots (whose correction is global).
+     *
+     * @param map the entry map of the reference factorization
+     * @param values the new values
+     * @param changedColumns null, or caller columns whose entries changed (for example the end buses of an outaged
+     *                       branch): with the {@link LuOptions.AccuracyPolicy#STRICT} policy, the solver verifies that
+     *                       every changed block is the block of one of these columns, and throws
+     *                       {@link IllegalStateException} otherwise; it is not used to skip the comparison
+     * @param changedCount the number of columns in {@code changedColumns}
+     * @throws SingularMatrixException as {@link #factorize}
+     * @throws NonFiniteValueException as {@link #factorize}
+     * @throws IllegalArgumentException if an argument is invalid
+     * @throws IllegalStateException if the factorization is closed, or if a verified caller change set misses a change
+     */
+    public void factorizePartial(EntryMap map, double[] values, int[] changedColumns, int changedCount) {
+        checkOpen();
+        int nnz = checkValues(map, values);
+        if (changedColumns != null) {
+            if (changedCount < 0 || changedCount > changedColumns.length) {
+                throw new IllegalArgumentException("Invalid number of changed columns: " + changedCount);
+            }
+            for (int k = 0; k < changedCount; k++) {
+                if (changedColumns[k] < 0 || changedColumns[k] >= analysis.n) {
+                    throw new IllegalArgumentException("Changed column out of range: " + changedColumns[k]);
+                }
+            }
+        }
+        if (map != referenceMap || reference.perturbed > 0) {
+            fullInsteadOfPartial(map, values);
+            return;
+        }
+        long start = System.nanoTime();
+        // from here the working factors change: no valid factorization until this one completes
+        factorized = false;
+        snapshotValid = false;
+        restoreWorkingState();
+        ensurePartialWorkspaces();
+        int changed = changedBlocks(map.pattern, values);
+        if (changedColumns != null && options.accuracyPolicy() == LuOptions.AccuracyPolicy.STRICT) {
+            verifyChangeSet(changedColumns, changedCount, changed);
+        }
+        int pathCount = treePaths(changedList, 0, changed, null, pathBlocks);
+        double work = 0;
+        for (int t = 0; t < pathCount; t++) {
+            work += columnWork[pathBlocks[t]];
+        }
+        double fraction = totalWork > 0 ? work / totalWork : 0;
+        if (fraction > MAX_PARTIAL_WORK_FRACTION) {
+            fullInsteadOfPartial(map, values);
+            return;
+        }
+        beginFactorization(map, values, true);
+        rescaleChangedBlocks(map.pattern, values, changed);
+        scaled = true;
+        scaledMap = map;
+        // the working arrays differ from the reference on the path blocks only
+        workingState = DIRTY_ON;
+        System.arraycopy(pathBlocks, 0, dirtyBlocks, 0, pathCount);
+        dirtyCount = pathCount;
+        int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), pathBlocks, pathCount);
+        if (status == Factors.OK && factors.perturbed > 0) {
+            // perturbations are corrected globally: factorize everything (the work vector is clean on success)
+            fullInsteadOfPartial(map, values);
+            return;
+        }
+        if (status == Factors.OK) {
+            // columns left out with L blocks in rescaled rows: their L maxima depend on the new row scale factors (they
+            // become dirty too)
+            int stamp = nextMarkStamp();
+            for (int t = 0; t < dirtyCount; t++) {
+                blockMark[dirtyBlocks[t]] = stamp;
+            }
+            Symbolic sym = analysis.symbolic;
+            for (int t = 0; t < changed; t++) {
+                int i = changedList[t];
+                for (int q = sym.uColStart[i]; q < sym.uColStart[i + 1]; q++) {
+                    int k = sym.uColBlock[q];
+                    if (blockMark[k] != stamp) {
+                        blockMark[k] = stamp;
+                        kernel.refreshMaxL(factors, k);
+                        dirtyBlocks[dirtyCount++] = k;
+                    }
+                }
+            }
+        }
+        mergeIndicators();
+        lastKind = FactorizationReport.Kind.PARTIAL;
+        lastChangedFraction = fraction;
+        completeFactorization(values, nnz, start, status);
+        counters.partialFactorizations++;
+        counters.partialChangedBlocks += changed;
+        counters.partialPathBlocks += pathCount;
+    }
+
+    private void fullInsteadOfPartial(EntryMap map, double[] values) {
+        counters.partialRequestedFullPerformed++;
+        factorize(map, values);
+        lastKind = FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED;
+    }
+
+    /**
+     * Marks the blocks of the changed entries (the earlier of the block row and block column of each) and lists them
+     * in {@link #changedList}; returns their number.
+     */
+    private int changedBlocks(CscPattern pattern, double[] values) {
+        int stamp = nextMarkStamp();
+        int shift = analysis.s - 1;
+        int count = 0;
+        int[] colStart = pattern.colStart;
+        int[] rowIndex = pattern.rowIndex;
+        for (int c = 0; c < analysis.n; c++) {
+            int bj = analysis.slotOfColumn[c] >> shift;
+            for (int e = colStart[c]; e < colStart[c + 1]; e++) {
+                if (Double.doubleToRawLongBits(values[e]) != Double.doubleToRawLongBits(referenceValues[e])) {
+                    int b = Math.min(bj, analysis.slotOfRow[rowIndex[e]] >> shift);
+                    if (blockMark[b] != stamp) {
+                        blockMark[b] = stamp;
+                        changedList[count++] = b;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private void verifyChangeSet(int[] changedColumns, int changedCount, int changed) {
+        int stamp = nextMarkStamp();
+        int shift = analysis.s - 1;
+        for (int k = 0; k < changedCount; k++) {
+            blockMark[analysis.slotOfColumn[changedColumns[k]] >> shift] = stamp;
+        }
+        for (int t = 0; t < changed; t++) {
+            int b = changedList[t];
+            if (blockMark[b] != stamp) {
+                throw new IllegalStateException("The caller change set misses the block of column " + analysis.columnOfSlot[analysis.s * b]
+                        + " (" + changed + " changed blocks)");
+            }
+        }
+    }
+
+    /**
+     * Recomputes the scale factors of the rows and columns of the changed blocks (decision D25: the scale vector of a
+     * partial factorization is the reference's with those recomputed), as {@link #computeScaling} does for all.
+     */
+    private void rescaleChangedBlocks(CscPattern pattern, double[] values, int changed) {
+        int stamp = nextMarkStamp();
+        int s = analysis.s;
+        for (int t = 0; t < changed; t++) {
+            blockMark[changedList[t]] = stamp;
+        }
+        int shift = s - 1;
+        int n = analysis.n;
+        int[] colStart = pattern.colStart;
+        int[] rowIndex = pattern.rowIndex;
+        for (int t = 0; t < changed; t++) {
+            for (int slot = s * changedList[t]; slot < s * changedList[t] + s; slot++) {
+                int r = analysis.rowOfSlot[slot];
+                if (r >= 0) {
+                    rowMaxBits[r] = 0;
+                }
+            }
+        }
+        for (int c = 0; c < n; c++) {
+            for (int e = colStart[c]; e < colStart[c + 1]; e++) {
+                int r = rowIndex[e];
+                if (blockMark[analysis.slotOfRow[r] >> shift] == stamp) {
+                    rowMaxBits[r] = Math.max(rowMaxBits[r], Double.doubleToRawLongBits(Math.abs(values[e])));
+                }
+            }
+        }
+        for (int t = 0; t < changed; t++) {
+            for (int slot = s * changedList[t]; slot < s * changedList[t] + s; slot++) {
+                int r = analysis.rowOfSlot[slot];
+                if (r < 0) {
+                    continue; // padding keeps its unit factors
+                }
+                rowScale[r] = powerOfTwoScale(Double.longBitsToDouble(rowMaxBits[r]));
+                factors.rowScale[analysis.slotOfRow[r]] = rowScale[r];
+            }
+        }
+        for (int t = 0; t < changed; t++) {
+            for (int slot = s * changedList[t]; slot < s * changedList[t] + s; slot++) {
+                int c = analysis.columnOfSlot[slot];
+                if (c < 0) {
+                    continue;
+                }
+                long maxBits = 0;
+                for (int e = colStart[c]; e < colStart[c + 1]; e++) {
+                    maxBits = Math.max(maxBits, Double.doubleToRawLongBits(Math.abs(values[e]) * rowScale[rowIndex[e]]));
+                }
+                double max = Double.longBitsToDouble(maxBits);
+                colScale[c] = powerOfTwoScale(max);
+                factors.colScale[slot] = colScale[c];
+                factors.colMaxScaled[slot] = max * colScale[c];
+            }
+        }
+    }
+
+    /** Global indicators from the per-column ones, after a partial factorization. */
+    private void mergeIndicators() {
+        double minPivot = Double.POSITIVE_INFINITY;
+        double maxL = 0;
+        for (int k = 0; k < analysis.blockCount; k++) {
+            minPivot = Math.min(minPivot, factors.colMinPivot[k]);
+            maxL = Math.max(maxL, factors.colMaxL[k]);
+        }
+        int swaps = 0;
+        if (analysis.s == 2) {
+            for (int k = 0; k < analysis.blockCount; k++) {
+                swaps += factors.dPiv[k];
+            }
+        }
+        factors.minPivot = minPivot;
+        factors.maxL = maxL;
+        factors.swaps = swaps;
+    }
+
+    /**
+     * Returns to the reference factorization without factorizing (decision D26): the factors, scale factors and
+     * indicators of {@link #factorizeReference}, restored by copying back what later factorizations changed. A
+     * reference with perturbed pivots is factorized again from its values instead (its correction is not kept).
+     *
+     * @throws IllegalStateException if there is no reference or the factorization is closed
+     */
+    public void restoreReference() {
+        checkOpen();
+        if (referenceMap == null) {
+            throw new IllegalStateException("No reference factorization");
+        }
+        if (reference.perturbed > 0) {
+            factorize(referenceMap, referenceValues);
+            counters.restores++;
+            return;
+        }
+        restoreWorkingState();
+        factorized = true;
+        currentMap = referenceMap;
+        scaledMap = referenceMap;
+        scaled = true;
+        correctionActive = false;
+        refinementArmed = reference.refinementArmed;
+        conditionEstimate = reference.conditionEstimate;
+        lastKind = FactorizationReport.Kind.FULL;
+        lastChangedFraction = 1;
+        snapshotValid = false;
+        if (refinementArmed || options.accuracyPolicy() == LuOptions.AccuracyPolicy.STRICT) {
+            int nnz = referenceMap.pattern.nonZeroCount();
+            if (snapshot == null || snapshot.length < nnz) {
+                snapshot = new double[nnz];
+            }
+            System.arraycopy(referenceValues, 0, snapshot, 0, nnz);
+            snapshotValid = true;
+        }
+        lastBackwardError = Double.NaN;
+        lastRefinementSteps = 0;
+        counters.restores++;
+    }
+
+    /** Copies back the reference into the working arrays where they differ (dirty tracking). */
+    private void restoreWorkingState() {
+        if (workingState == DIRTY_ALL) {
+            reference.copyTo(this);
+        } else if (workingState == DIRTY_ON) {
+            reference.copyBlocksTo(this, dirtyBlocks, dirtyCount);
+        }
+        workingState = CLEAN;
+    }
+
+    private void ensurePartialWorkspaces() {
+        ensureSparseWorkspaces();
+        if (changedList == null) {
+            int nb = analysis.blockCount;
+            Symbolic sym = analysis.symbolic;
+            changedList = new int[nb];
+            pathBlocks = new int[nb];
+            dirtyBlocks = new int[nb];
+            // left-looking work of each block column: its scalings, and one block update per block of L(:, k) for
+            // each U(k, j) block (as Symbolic#blockUpdateCount counts them)
+            columnWork = new double[nb];
+            for (int j = 0; j < nb; j++) {
+                double w = sym.lColStart[j + 1] - sym.lColStart[j];
+                for (int q = sym.uColStart[j]; q < sym.uColStart[j + 1]; q++) {
+                    int k = sym.uColBlock[q];
+                    w += sym.lColStart[k + 1] - sym.lColStart[k];
+                }
+                columnWork[j] = w;
+                totalWork += w;
+            }
+        }
+    }
+
+    private int nextMarkStamp() {
+        ensureSparseWorkspaces();
+        if (++markStamp == Integer.MAX_VALUE) {
+            Arrays.fill(blockMark, 0);
+            markStamp = 1;
+        }
+        return markStamp;
+    }
+
     private void fail(long start) {
         // the kernel may have stopped early: clear its work vector, and recompute the scale factors next time
         Arrays.fill(factors.work, 0);
+        workingState = DIRTY_ALL;
         scaled = false;
         snapshotValid = false;
         counters.failedFactorizations++;
@@ -673,23 +1069,20 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Writes into {@code blocks}, increasing, the union of the elimination tree paths from the blocks of the given
-     * caller indices to the roots, and returns its size. With a symmetric block pattern, this is the reach of the
+     * caller indices (or of the given blocks if {@code slotOf} is null) to the roots, and returns its size. With a symmetric block pattern, this is the reach of the
      * indices in both triangles: no depth-first search is needed.
      */
     private int treePaths(int[] index, int from, int to, int[] slotOf, int[] blocks) {
-        if (++markStamp == Integer.MAX_VALUE) {
-            Arrays.fill(blockMark, 0);
-            markStamp = 1;
-        }
+        int stamp = nextMarkStamp();
         int[] parent = analysis.symbolic.parent;
         int shift = analysis.s - 1; // block of a slot: slot >> shift (s is 1 or 2)
         int count = 0;
         int min = Integer.MAX_VALUE;
         for (int q = from; q < to; q++) {
-            int b = slotOf[index[q]] >> shift;
+            int b = slotOf == null ? index[q] : slotOf[index[q]] >> shift;
             min = Math.min(min, b);
-            for (int k = b; k != -1 && blockMark[k] != markStamp; k = parent[k]) {
-                blockMark[k] = markStamp;
+            for (int k = b; k != -1 && blockMark[k] != stamp; k = parent[k]) {
+                blockMark[k] = stamp;
                 blocks[count++] = k;
             }
         }
@@ -708,7 +1101,7 @@ public final class LuFactorization implements AutoCloseable {
             // long union: scan the marks above its smallest block (no allocation, unlike a library sort)
             count = 0;
             for (int k = min; k < blockMark.length; k++) {
-                if (blockMark[k] == markStamp) {
+                if (blockMark[k] == stamp) {
                     blocks[count++] = k;
                 }
             }
@@ -1006,7 +1399,7 @@ public final class LuFactorization implements AutoCloseable {
     public FactorizationReport report() {
         checkFactorized();
         return new FactorizationReport(factors.minPivot, factors.maxL, factors.reciprocalPivotGrowth(), factors.swaps,
-                factors.perturbed, refinementArmed, conditionEstimate, lastFactorizationNanos);
+                factors.perturbed, refinementArmed, conditionEstimate, lastFactorizationNanos, lastKind, lastChangedFraction);
     }
 
     /**
@@ -1042,6 +1435,126 @@ public final class LuFactorization implements AutoCloseable {
         checkOpen();
         if (!factorized) {
             throw new IllegalStateException("No valid factorization: factorize first");
+        }
+    }
+
+    /** The numeric state (tests). */
+    Factors factors() {
+        return factors;
+    }
+
+    /**
+     * Copy of the numeric state of the reference factorization: factors, per-column indicators, scale factors (slot
+     * and caller numbering) and global indicators. Arrays allocated at the first copy.
+     */
+    private static final class ReferenceState {
+
+        private double[] lx;
+        private double[] ux;
+        private double[] d;
+        private int[] dPiv;
+        private double[] slotRowScale;
+        private double[] slotColScale;
+        private double[] colMaxScaled;
+        private double[] colMaxU;
+        private double[] colMaxL;
+        private double[] colMinPivot;
+        private double[] rowScale;
+        private double[] colScale;
+        private double minPivot;
+        private double maxL;
+        private int swaps;
+        private int perturbed;
+        private boolean refinementArmed;
+        private double conditionEstimate;
+
+        void copyFrom(LuFactorization f) {
+            Factors x = f.factors;
+            lx = copy(x.lx, lx);
+            ux = copy(x.ux, ux);
+            d = copy(x.d, d);
+            if (dPiv == null) {
+                dPiv = new int[x.dPiv.length];
+            }
+            System.arraycopy(x.dPiv, 0, dPiv, 0, dPiv.length);
+            slotRowScale = copy(x.rowScale, slotRowScale);
+            slotColScale = copy(x.colScale, slotColScale);
+            colMaxScaled = copy(x.colMaxScaled, colMaxScaled);
+            colMaxU = copy(x.colMaxU, colMaxU);
+            colMaxL = copy(x.colMaxL, colMaxL);
+            colMinPivot = copy(x.colMinPivot, colMinPivot);
+            rowScale = copy(f.rowScale, rowScale);
+            colScale = copy(f.colScale, colScale);
+            minPivot = x.minPivot;
+            maxL = x.maxL;
+            swaps = x.swaps;
+            perturbed = x.perturbed;
+            refinementArmed = f.refinementArmed;
+            conditionEstimate = f.conditionEstimate;
+        }
+
+        /** Copies {@code source} into {@code target}, allocated at the first copy (sizes are fixed by the analysis). */
+        private static double[] copy(double[] source, double[] target) {
+            double[] result = target != null ? target : new double[source.length];
+            System.arraycopy(source, 0, result, 0, source.length);
+            return result;
+        }
+
+        void copyTo(LuFactorization f) {
+            Factors x = f.factors;
+            System.arraycopy(lx, 0, x.lx, 0, lx.length);
+            System.arraycopy(ux, 0, x.ux, 0, ux.length);
+            System.arraycopy(d, 0, x.d, 0, d.length);
+            System.arraycopy(dPiv, 0, x.dPiv, 0, dPiv.length);
+            System.arraycopy(slotRowScale, 0, x.rowScale, 0, slotRowScale.length);
+            System.arraycopy(slotColScale, 0, x.colScale, 0, slotColScale.length);
+            System.arraycopy(colMaxScaled, 0, x.colMaxScaled, 0, colMaxScaled.length);
+            System.arraycopy(colMaxU, 0, x.colMaxU, 0, colMaxU.length);
+            System.arraycopy(colMaxL, 0, x.colMaxL, 0, colMaxL.length);
+            System.arraycopy(colMinPivot, 0, x.colMinPivot, 0, colMinPivot.length);
+            System.arraycopy(rowScale, 0, f.rowScale, 0, rowScale.length);
+            System.arraycopy(colScale, 0, f.colScale, 0, colScale.length);
+            copyScalarsTo(x);
+        }
+
+        /** Copies back the blocks of the given block columns (and their rows of {@code D U}, at the same positions). */
+        void copyBlocksTo(LuFactorization f, int[] blocks, int count) {
+            Factors x = f.factors;
+            int s = f.analysis.s;
+            int ss = s * s;
+            int[] lColStart = f.analysis.symbolic.lColStart;
+            for (int t = 0; t < count; t++) {
+                int k = blocks[t];
+                int from = ss * lColStart[k];
+                int length = ss * (lColStart[k + 1] - lColStart[k]);
+                System.arraycopy(lx, from, x.lx, from, length);
+                System.arraycopy(ux, from, x.ux, from, length);
+                System.arraycopy(d, ss * k, x.d, ss * k, ss);
+                x.dPiv[k] = dPiv[k];
+                x.colMaxL[k] = colMaxL[k];
+                x.colMinPivot[k] = colMinPivot[k];
+                for (int slot = s * k; slot < s * k + s; slot++) {
+                    x.rowScale[slot] = slotRowScale[slot];
+                    x.colScale[slot] = slotColScale[slot];
+                    x.colMaxScaled[slot] = colMaxScaled[slot];
+                    x.colMaxU[slot] = colMaxU[slot];
+                    int r = f.analysis.rowOfSlot[slot];
+                    int c = f.analysis.columnOfSlot[slot];
+                    if (r >= 0) {
+                        f.rowScale[r] = rowScale[r];
+                        f.colScale[c] = colScale[c];
+                    }
+                }
+            }
+            copyScalarsTo(x);
+        }
+
+        private void copyScalarsTo(Factors x) {
+            x.minPivot = minPivot;
+            x.maxL = maxL;
+            x.swaps = swaps;
+            x.perturbed = perturbed;
+            x.perturbations.clear();
         }
     }
 }

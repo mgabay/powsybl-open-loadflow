@@ -22,6 +22,9 @@ package com.powsybl.openloadflow.lu;
  * @param conditionEstimate estimate of the 1-norm condition number of the scaled matrix when the singularity check
  *                          ran (perturbed or tiny pivot), NaN otherwise
  * @param nanos duration of the factorization in nanoseconds, scaling pass included
+ * @param kind full or partial factorization
+ * @param changedFraction for a partial factorization, the fraction of the work of a full factorization on the
+ *                        recomputed elimination tree paths (0 when nothing changed); 1 for a full factorization
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
 public record FactorizationReport(double minScaledPivot,
@@ -31,5 +34,19 @@ public record FactorizationReport(double minScaledPivot,
                                   int perturbedPivots,
                                   boolean refinementArmed,
                                   double conditionEstimate,
-                                  long nanos) {
+                                  long nanos,
+                                  Kind kind,
+                                  double changedFraction) {
+
+    /**
+     * Kind of factorization.
+     */
+    public enum Kind {
+        /** Full numeric factorization. */
+        FULL,
+        /** Partial factorization: the elimination tree paths of the changed blocks recomputed from the reference. */
+        PARTIAL,
+        /** Partial factorization requested, full factorization done (see {@link LuFactorization#factorizePartial}). */
+        PARTIAL_REQUESTED_FULL_PERFORMED
+    }
 }

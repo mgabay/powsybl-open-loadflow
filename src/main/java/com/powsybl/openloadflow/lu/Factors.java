@@ -58,6 +58,12 @@ final class Factors {
     /** Largest scaled magnitude of each column of {@code U} (slot numbering), diagonal block included. */
     final double[] colMaxU;
 
+    /** Largest scaled magnitude of the strict lower blocks of each block column of {@code L} (0 if none). */
+    final double[] colMaxL;
+
+    /** Smallest scaled pivot magnitude of each diagonal block, before any perturbation. */
+    final double[] colMinPivot;
+
     /** Dense work vector of the left-looking kernel, all zero between factorizations. */
     final double[] work;
 
@@ -67,7 +73,7 @@ final class Factors {
      */
     final LowRankCorrection perturbations;
 
-    // indicators of the last factorization, scaled
+    // indicators of the last factorization, scaled (over all block columns, also after a partial factorization)
 
     double minPivot;
 
@@ -93,6 +99,8 @@ final class Factors {
         colScale = new double[s * nb];
         colMaxScaled = new double[s * nb];
         colMaxU = new double[s * nb];
+        colMaxL = new double[nb];
+        colMinPivot = new double[nb];
         work = new double[ss * nb];
         perturbations = new LowRankCorrection(s * nb);
     }

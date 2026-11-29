@@ -1,0 +1,107 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow.lu;
+
+/**
+ * Numeric state of a factorization, shared by {@link LuFactorization} and its {@link NumericKernel}: factor values,
+ * scale factors, work vector and the indicators of the last factorization. Arrays are allocated once, at creation.
+ * <p>
+ * Storage (decision D5 of the design), with {@code s} the kernel block size and blocks stored column-major:
+ * <ul>
+ *     <li>{@code lx}: the strict lower blocks of {@code L}, at {@code s * s * q} for position {@code q} of
+ *     {@link Symbolic#lBlockRow};</li>
+ *     <li>{@code ux}: the strict upper blocks of {@code D U} (unnormalized: the rows of {@code D U}), at the same
+ *     positions, {@code U(k, j)} being at the position of {@code L(j, k)};</li>
+ *     <li>{@code d}: the factorized diagonal blocks, {@code s * s} values per block (kernel specific).</li>
+ * </ul>
+ *
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+final class Factors {
+
+    /** Kernel status: success. */
+    static final int OK = 0;
+
+    /** Kernel status: a non-finite value reached the factors. */
+    static final int NON_FINITE = 1;
+
+    /** Kernel status: a pivot was below the perturbation threshold and perturbation is disabled. */
+    static final int TINY_PIVOT = 2;
+
+    final Symbolic symbolic;
+
+    final int s;
+
+    final double[] lx;
+
+    final double[] ux;
+
+    final double[] d;
+
+    /** In-block pivot row of each 2x2 diagonal block (0 or 1); unused by the scalar kernel. */
+    final int[] dPiv;
+
+    /** Power-of-2 row scale factor of each slot (1 for padding). */
+    final double[] rowScale;
+
+    /** Power-of-2 column scale factor of each slot (1 for padding). */
+    final double[] colScale;
+
+    /** Largest scaled magnitude of each column of the matrix (slot numbering), at the last scaling. */
+    final double[] colMaxScaled;
+
+    /** Largest scaled magnitude of each column of {@code U} (slot numbering), diagonal block included. */
+    final double[] colMaxU;
+
+    /** Dense work vector of the left-looking kernel, all zero between factorizations. */
+    final double[] work;
+
+    // indicators of the last factorization, scaled
+
+    double minPivot;
+
+    double maxL;
+
+    int swaps;
+
+    int perturbed;
+
+    /** Block of the failure when the kernel status is not {@link #OK}. */
+    int failedBlock;
+
+    Factors(Symbolic symbolic, int s) {
+        this.symbolic = symbolic;
+        this.s = s;
+        int ss = s * s;
+        int nb = symbolic.blockCount;
+        lx = new double[ss * symbolic.factorBlockCount()];
+        ux = new double[ss * symbolic.factorBlockCount()];
+        d = new double[ss * nb];
+        dPiv = new int[nb];
+        rowScale = new double[s * nb];
+        colScale = new double[s * nb];
+        colMaxScaled = new double[s * nb];
+        colMaxU = new double[s * nb];
+        work = new double[ss * nb];
+    }
+
+    /**
+     * Returns the reciprocal pivot growth {@code min_k colmax(A_s)_k / colmax(U_s)_k} over the columns (KLU's
+     * definition, on the scaled matrix); 1 for an empty matrix.
+     */
+    double reciprocalPivotGrowth() {
+        double rgrowth = 1;
+        for (int k = 0; k < colMaxU.length; k++) {
+            double ratio = colMaxScaled[k] / colMaxU[k];
+            if (ratio < rgrowth) {
+                rgrowth = ratio;
+            }
+        }
+        return rgrowth;
+    }
+}

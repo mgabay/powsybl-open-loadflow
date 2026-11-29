@@ -1,0 +1,32 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow.lu;
+
+/**
+ * Indicators of a numeric factorization (requirement R18), all computed on the virtually scaled matrix
+ * {@code R A C}, with power-of-2 row and column scale factors {@code R} and {@code C}.
+ *
+ * @param minScaledPivot smallest scaled magnitude of the pivots, before any perturbation
+ * @param maxScaledL largest scaled magnitude of the entries of {@code L} ({@code r_i |l_ij| / r_j}), multipliers
+ *                   inside the diagonal blocks excluded
+ * @param reciprocalPivotGrowth smallest ratio, over the columns, of the largest scaled entry of the matrix to the
+ *                              largest scaled entry of {@code U}; small values mean element growth
+ * @param inBlockSwaps number of 2x2 diagonal blocks whose pivot rows were swapped
+ * @param perturbedPivots number of pivots replaced by the perturbation threshold
+ * @param refinementArmed whether solves with this factorization are refined
+ * @param nanos duration of the factorization in nanoseconds, scaling pass included
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+public record FactorizationReport(double minScaledPivot,
+                                  double maxScaledL,
+                                  double reciprocalPivotGrowth,
+                                  int inBlockSwaps,
+                                  int perturbedPivots,
+                                  boolean refinementArmed,
+                                  long nanos) {
+}

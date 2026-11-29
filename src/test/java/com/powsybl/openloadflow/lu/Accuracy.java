@@ -53,8 +53,8 @@ final class Accuracy {
 
     /**
      * Componentwise backward error {@code max_i |r_i| / (|A| |x| + |b|)_i}, with the Arioli-Demmel-Duff denominator
-     * {@code ||A_i||_inf ||x||_inf + |b_i|} on rows where the componentwise one is below {@code 1000 n eps} times the
-     * normwise one (e.g. voltage target rows with {@code x_i = b_i = 0}).
+     * {@code ||A_i||_inf ||x||_inf + |b_i|} on rows where the componentwise one is below {@code 1000 n eps} times it
+     * (e.g. voltage target rows with {@code x_i = b_i = 0}), eps being the machine epsilon {@code 2^-52}.
      */
     static double backwardError(double[][] a, double[] x, double[] b, boolean transposed) {
         return backwardError(a, x, b, transposed, true);
@@ -70,25 +70,21 @@ final class Accuracy {
         int n = b.length;
         double[] r = residual(a, x, b, transposed);
         double xNorm = 0;
-        double bNorm = 0;
-        double aNorm = 0;
         double[] rowSum = new double[n];
         double[] den = new double[n];
         for (int i = 0; i < n; i++) {
             xNorm = Math.max(xNorm, Math.abs(x[i]));
-            bNorm = Math.max(bNorm, Math.abs(b[i]));
             for (int j = 0; j < n; j++) {
                 double aij = Math.abs(transposed ? a[j][i] : a[i][j]);
                 rowSum[i] += aij;
                 den[i] += aij * Math.abs(x[j]);
             }
             den[i] += Math.abs(b[i]);
-            aNorm = Math.max(aNorm, rowSum[i]);
         }
-        double normwise = aNorm * xNorm + bNorm;
         double berr = 0;
         for (int i = 0; i < n; i++) {
-            double d = safeguard && den[i] < 1000 * n * EPS * normwise ? rowSum[i] * xNorm + Math.abs(b[i]) : den[i];
+            double rowNormwise = rowSum[i] * xNorm + Math.abs(b[i]);
+            double d = safeguard && den[i] < 1000 * n * 2 * EPS * rowNormwise ? rowNormwise : den[i];
             if (r[i] != 0) {
                 berr = Math.max(berr, Math.abs(r[i]) / d);
             }

@@ -109,7 +109,9 @@ final class Factors {
 
     /**
      * Returns the reciprocal pivot growth {@code min_k colmax(A_s)_k / colmax(U_s)_k} over the columns (KLU's
-     * definition, on the scaled matrix); 1 for an empty matrix.
+     * definition, on the scaled matrix, with the unnormalized blocks of {@code D U}); 1 for an empty matrix. The column
+     * maxima of the matrix are those of the last scaling pass: when scale factors are reused, columns that grew since
+     * make the indicator smaller (it fires more), columns that shrank make it larger.
      */
     double reciprocalPivotGrowth() {
         double rgrowth = 1;

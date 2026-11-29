@@ -62,6 +62,18 @@ final class SyntheticGrids {
         return new Grid(buses, branches, g, b, shunt);
     }
 
+    /**
+     * Same grid with one ring branch series compensated: its series susceptance is multiplied by -0.7, i.e. its series
+     * reactance becomes negative (capacitive) with 1/0.7 (about 1.43) times the original magnitude, as an
+     * overcompensating capacitor in series with a line.
+     */
+    static Grid withSeriesCapacitor(Grid grid, Random random) {
+        double[] b = grid.b().clone();
+        int e = random.nextInt(grid.buses());
+        b[e] = -0.7 * b[e];
+        return new Grid(grid.buses(), grid.branches(), grid.g(), b, grid.shunt());
+    }
+
     private static double[][][] admittance(Grid grid) {
         int n = grid.buses();
         double[][] gg = new double[n][n];

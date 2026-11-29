@@ -86,7 +86,8 @@ public final class LuCounters {
 
     /**
      * Returns the number of checked solves whose backward error stayed above {@value LuFactorization#REFINEMENT_FAILURE}
-     * after refinement.
+     * after refinement, including the internal solves of the condition estimates (also of factorizations reported
+     * singular).
      */
     public long getRefinementFailures() {
         return refinementFailures;

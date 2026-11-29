@@ -513,9 +513,11 @@ public final class LuFactorization implements AutoCloseable {
      * numbers up to 8e14 after it). {@code R} and {@code C} start from the power-of-2 factors of the factorization and
      * are refined by iterated 1-norm equilibration (D. Ruiz, "A scaling algorithm to equilibrate both rows and columns
      * norms in matrices", RAL-TR-2001-034, 2001: each pass divides every row and column by the square root of its
-     * 1-norm). It converges to the doubly stochastic scaling of {@code |A|} (Sinkhorn and Knopp, 1967), which is unique
-     * for fully indecomposable matrices, so that the estimate does not depend on how the caller scaled its matrix
-     * (same random matrices: at most 3.5e7).
+     * 1-norm). For fully indecomposable matrices it converges to the doubly stochastic scaling of {@code |A|}, which is
+     * unique (Sinkhorn and Knopp, 1967), so that the estimate does not depend on how the caller scaled its matrix.
+     * Jacobians with voltage target rows (a single entry) are not fully indecomposable, but the iteration still reaches
+     * the 10% criterion in 16 to 24 passes on the RTE 1888 and 6515 matrices, and random matrices scaled by factors
+     * over 16 orders of magnitude get estimates of at most 3.5e7.
      *
      * @param values values of the analysed pattern in entry order, those of the last factorization
      * @throws IllegalStateException if there is no valid factorization

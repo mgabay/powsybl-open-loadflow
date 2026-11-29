@@ -57,7 +57,10 @@ public class LfContingency {
         this.disconnectedGenerationActivePower = 0.0;
         this.disconnectedElementIds = new HashSet<>();
 
-        for (LfBus bus : disabledNetwork.getBuses()) {
+        // sum over the buses ordered by num: the disabled buses are a hash set with identity hash codes, whose iteration
+        // order changes from one run to the other, and floating point addition is not associative
+        List<LfBus> sortedDisabledBuses = disabledNetwork.getBuses().stream().sorted(Comparator.comparingInt(LfBus::getNum)).toList();
+        for (LfBus bus : sortedDisabledBuses) {
             disconnectedLoadActivePower += bus.getLoadTargetP();
             disconnectedGenerationActivePower += getBusLostGenerationTargetP(bus);
             disconnectedElementIds.addAll(bus.getGenerators().stream().map(LfGenerator::getOriginalId).toList());

@@ -122,6 +122,10 @@ public final class LuFactorization implements AutoCloseable {
 
     private boolean scaled;
 
+    /** Entry map of the last scaling, and of the last factorization (whose values refinement and diagnostics use). */
+    private EntryMap scaledMap;
+    private EntryMap currentMap;
+
     private boolean factorized;
 
     private boolean closed;
@@ -151,21 +155,21 @@ public final class LuFactorization implements AutoCloseable {
     /**
      * Computes the numeric factorization of new values.
      *
-     * @param map the entry map of the analysis
+     * @param map the entry map of the analysis, or of another pattern mapped by {@link LuAnalysis#mapEntries(CscPattern)}
      * @param values values of the caller pattern in entry order; read during the call (and copied if refinement or a
      *               singularity check needs them), never kept or modified
      * @throws SingularMatrixException if the matrix is numerically singular: estimated condition number above
      *                                 {@link LuOptions#singularConditionThreshold()}, or a tiny pivot while perturbation
      *                                 is disabled
      * @throws NonFiniteValueException if a value is not finite or the elimination overflows
-     * @throws IllegalArgumentException if the map is not the one of the analysis or the value array is too short
+     * @throws IllegalArgumentException if the map belongs to another analysis or the value array is too short
      * @throws IllegalStateException if the factorization is closed
      */
     public void factorize(EntryMap map, double[] values) {
         checkOpen();
         Objects.requireNonNull(map);
         Objects.requireNonNull(values);
-        if (map != analysis.entryMap) {
+        if (map.owner != analysis.symbolic) {
             throw new IllegalArgumentException("Entry map of another analysis");
         }
         int nnz = map.pattern.nonZeroCount();
@@ -176,10 +180,13 @@ public final class LuFactorization implements AutoCloseable {
         factorized = false;
         snapshotValid = false;
         conditionEstimate = Double.NaN;
-        if (!scaled || options.rescaleEveryFactorization()) {
+        if (!scaled || options.rescaleEveryFactorization() || map != scaledMap) {
+            // scale factors depend on the pattern: recomputed after an entry map change (decision D18)
             computeScaling(map.pattern, values);
             scaled = true;
+            scaledMap = map;
         }
+        currentMap = map;
         int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation());
         if (status != Factors.OK) {
             fail(start);
@@ -208,8 +215,8 @@ public final class LuFactorization implements AutoCloseable {
                 || factors.reciprocalPivotGrowth() < options.rgrowthThreshold();
         if (refinementArmed || options.accuracyPolicy() == LuOptions.AccuracyPolicy.STRICT) {
             // refinement computes residuals with the values of this factorization, whatever the caller does later
-            if (snapshot == null) {
-                snapshot = new double[nnz];
+            if (snapshot == null || snapshot.length < nnz) {
+                snapshot = new double[nnz]; // first use, or a mapped pattern with more entries
             }
             System.arraycopy(values, 0, snapshot, 0, nnz);
             snapshotValid = true;
@@ -709,6 +716,11 @@ public final class LuFactorization implements AutoCloseable {
         return count;
     }
 
+    /** Pattern of the values of the last factorization (that of the analysis before the first one). */
+    private CscPattern currentPattern() {
+        return currentMap != null ? currentMap.pattern : analysis.entryMap.pattern;
+    }
+
     private void ensureRefinementWorkspaces() {
         if (rhs == null) {
             int n = analysis.n;
@@ -769,7 +781,7 @@ public final class LuFactorization implements AutoCloseable {
      * meaningless ratio). Plain double arithmetic: resolves backward errors down to about 1e-16.
      */
     private double backwardError(double[] values, double[] x, double[] b, boolean transposed, double[] r) {
-        CscPattern pattern = analysis.entryMap.pattern;
+        CscPattern pattern = currentPattern();
         int n = pattern.n;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;
@@ -829,7 +841,7 @@ public final class LuFactorization implements AutoCloseable {
     /**
      * Returns the componentwise backward error of a solution (requirement R40), computed in double precision.
      *
-     * @param values values of the analysed pattern in entry order (e.g. those given to the last factorization)
+     * @param values values in entry order of the pattern of the last factorization (the analysed pattern before any)
      * @param x the solution
      * @param b the right-hand side
      * @param transposed whether {@code x} solves {@code A^T x = b} rather than {@code A x = b}
@@ -838,7 +850,7 @@ public final class LuFactorization implements AutoCloseable {
     public double backwardError(double[] values, double[] x, double[] b, boolean transposed) {
         checkOpen();
         int n = analysis.n;
-        if (values.length < analysis.entryMap.pattern.nonZeroCount() || x.length < n || b.length < n) {
+        if (values.length < currentPattern().nonZeroCount() || x.length < n || b.length < n) {
             throw new IllegalArgumentException("Array too short");
         }
         ensureRefinementWorkspaces();
@@ -863,13 +875,13 @@ public final class LuFactorization implements AutoCloseable {
      * the 10% criterion in 16 to 24 passes on the RTE 1888 and 6515 matrices, and random matrices scaled by factors
      * over 16 orders of magnitude get estimates of at most 3.5e7.
      *
-     * @param values values of the analysed pattern in entry order, those of the last factorization
+     * @param values values of the last factorization, in entry order of its pattern
      * @throws IllegalStateException if there is no valid factorization
      * @throws IllegalArgumentException if the value array is too short
      */
     public double conditionEstimate(double[] values) {
         checkFactorized();
-        if (values.length < analysis.entryMap.pattern.nonZeroCount()) {
+        if (values.length < currentPattern().nonZeroCount()) {
             throw new IllegalArgumentException("Value array too short");
         }
         // the estimate's internal solves must not replace the diagnostics of the caller's last solve
@@ -893,7 +905,7 @@ public final class LuFactorization implements AutoCloseable {
         }
         counters.conditionEstimates++;
         equilibrate(values);
-        CscPattern pattern = analysis.entryMap.pattern;
+        CscPattern pattern = currentPattern();
         double norm = 0;
         for (int j = 0; j < n; j++) {
             double sum = 0;
@@ -910,7 +922,7 @@ public final class LuFactorization implements AutoCloseable {
      * current 1-norm, computed from the same scaled matrix, until all 1-norms are within 10% of 1 or the iteration cap.
      */
     private void equilibrate(double[] values) {
-        CscPattern pattern = analysis.entryMap.pattern;
+        CscPattern pattern = currentPattern();
         int n = pattern.n;
         System.arraycopy(rowScale, 0, estimatorRowScale, 0, n);
         System.arraycopy(colScale, 0, estimatorColScale, 0, n);

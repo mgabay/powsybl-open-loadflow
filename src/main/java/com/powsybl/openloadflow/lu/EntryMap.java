@@ -17,11 +17,17 @@ import java.util.Arrays;
  * {@code x[dest] += values[entry]}: there is no intermediate copy of the values, duplicates are summed and explicit
  * zeros take part like any value. Padded unknowns of a 2x2 block get a unit diagonal.
  * <p>
+ * An analysis has the map of its own pattern ({@link LuAnalysis#entryMap()}) and can map other patterns whose entries
+ * fall inside its block pattern ({@link LuAnalysis#mapEntries(CscPattern)}).
+ * <p>
  * Immutable and shareable between threads.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
 public final class EntryMap {
+
+    /** Identity of the analysis this map belongs to: its symbolic factorization. */
+    final Symbolic owner;
 
     /** The caller pattern this map is for. */
     final CscPattern pattern;
@@ -41,7 +47,8 @@ public final class EntryMap {
     /** Work vector offsets of the unit diagonal of the padded unknowns. */
     final int[] padDest;
 
-    EntryMap(CscPattern pattern, int s, int blockCount, int[] slotOfColumn, int[] slotOfRow, int[] columnOfSlot) {
+    EntryMap(Symbolic owner, CscPattern pattern, int s, int blockCount, int[] slotOfColumn, int[] slotOfRow, int[] columnOfSlot) {
+        this.owner = owner;
         this.pattern = pattern;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;

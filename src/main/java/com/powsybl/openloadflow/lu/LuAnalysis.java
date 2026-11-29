@@ -141,7 +141,7 @@ public final class LuAnalysis {
         } else {
             symbolic = Symbolic.of(kernelBlockGraph(pattern, itemGraph, firstBlockOfItem, weight, blocks.itemOfColumn));
         }
-        entryMap = new EntryMap(pattern, s, nb, slotOfColumn, slotOfRow, columnOfSlot);
+        entryMap = new EntryMap(symbolic, pattern, s, nb, slotOfColumn, slotOfRow, columnOfSlot);
     }
 
     /**
@@ -219,6 +219,47 @@ public final class LuAnalysis {
      */
     public EntryMap entryMap() {
         return entryMap;
+    }
+
+    /**
+     * Maps another pattern of the same order onto this analysis (decision D10 of the design), without a new analysis:
+     * the pairing, the order and the factor pattern are kept, and the factorization only needs the destination of the
+     * new entries. Every entry must fall inside the block pattern of the factors: a diagonal block, or a block of
+     * {@code L} or {@code U} (fill included). This covers the value-level structure changes of Open Load Flow (C3): a
+     * bus row switching between a voltage target and a reactive power balance (its blocks are those of the active
+     * power row of the same bus), a lost bus turned into an identity block, removed entries.
+     * <p>
+     * Costs one pass over the entries with a binary search in a factor column each (about the cost of the entry map
+     * of the analysis). Factorizations created from this analysis accept the returned map; their next factorization
+     * recomputes the scale factors (they depend on the pattern).
+     *
+     * @param pattern the new pattern
+     * @return its entry map
+     * @throws PatternOutsideAnalysisException if an entry falls outside the block pattern (a new analysis is needed)
+     * @throws IllegalArgumentException if the order differs
+     */
+    public EntryMap mapEntries(CscPattern pattern) {
+        Objects.requireNonNull(pattern);
+        if (pattern.n != n) {
+            throw new IllegalArgumentException("Pattern order " + pattern.n + " differs from the analysed order " + n);
+        }
+        int shift = s - 1; // block of a slot: slot >> shift (s is 1 or 2)
+        int[] lColStart = symbolic.lColStart;
+        int[] lBlockRow = symbolic.lBlockRow;
+        for (int c = 0; c < n; c++) {
+            int bj = slotOfColumn[c] >> shift;
+            for (int e = pattern.colStart[c]; e < pattern.colStart[c + 1]; e++) {
+                int r = pattern.rowIndex[e];
+                int bi = slotOfRow[r] >> shift;
+                // L(bi, bj) if bi > bj, U(bi, bj) (stored at the position of L(bj, bi)) if bi < bj
+                int column = Math.min(bi, bj);
+                int row = Math.max(bi, bj);
+                if (bi != bj && Arrays.binarySearch(lBlockRow, lColStart[column], lColStart[column + 1], row) < 0) {
+                    throw new PatternOutsideAnalysisException(r, c);
+                }
+            }
+        }
+        return new EntryMap(symbolic, pattern, s, blockCount, slotOfColumn, slotOfRow, columnOfSlot);
     }
 
     /**

@@ -133,7 +133,8 @@ public final class CscMatrix {
     /**
      * Computes {@code y = |A| |x|}, or {@code y = |A^T| |x|} if {@code transposed}, the denominator term of the
      * componentwise backward error. Duplicate entries contribute one by one, which gives an upper bound of the exact
-     * value when duplicates have opposite signs.
+     * value when duplicates have opposite signs ({@link LuFactorization} sums duplicates before computing its own backward
+     * errors).
      */
     public void absMultiply(double[] x, double[] y, boolean transposed) {
         checkVectors(x, y);

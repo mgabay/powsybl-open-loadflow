@@ -471,6 +471,13 @@ public abstract class AbstractLfBus extends AbstractElement implements LfBus {
         // If generationTargetQ was frozen, it is now freed. generationTargetQ is computed according to its definition in getGenerationTargetQ()
         invalidatedGenerationTargetQ = true;
         isGenerationTargetQFrozen = false;
+        // The value stays lazily recomputed (generators may still change before it is read), but the listeners are
+        // notified now if it changes: they may not read it before using it (e.g. a valid target vector is not
+        // recomputed, and would keep a frozen value of a lost generator in the first contingency simulated)
+        if (!Double.isNaN(generationTargetQ) && !network.getListeners().isEmpty()) {
+            updateGenerationTargetQ(computeGenerationTargetQ(), generationTargetQ);
+            invalidatedGenerationTargetQ = true;
+        }
     }
 
     @Override
@@ -500,14 +507,17 @@ public abstract class AbstractLfBus extends AbstractElement implements LfBus {
     @Override
     public double getGenerationTargetQ() {
         if (invalidatedGenerationTargetQ) {
-            updateGenerationTargetQ(getGenerators().stream()
-                        .filter(g -> g.getGeneratorControlType() != LfGenerator.GeneratorControlType.VOLTAGE && !g.isDisabled())
-                        .mapToDouble(LfGenerator::getTargetQ)
-                        .filter(d -> !Double.isNaN(d))
-                        .sum(),
-                    this.generationTargetQ);
+            updateGenerationTargetQ(computeGenerationTargetQ(), this.generationTargetQ);
         }
         return generationTargetQ;
+    }
+
+    private double computeGenerationTargetQ() {
+        return getGenerators().stream()
+                .filter(g -> g.getGeneratorControlType() != LfGenerator.GeneratorControlType.VOLTAGE && !g.isDisabled())
+                .mapToDouble(LfGenerator::getTargetQ)
+                .filter(d -> !Double.isNaN(d))
+                .sum();
     }
 
     @Override

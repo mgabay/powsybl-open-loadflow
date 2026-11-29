@@ -21,6 +21,7 @@ import com.powsybl.openloadflow.network.LfNetwork;
 import com.powsybl.openloadflow.network.impl.LfNetworkLoaderImpl;
 import com.powsybl.openloadflow.test.networks.ShuntNetworkFactory;
 import com.powsybl.openloadflow.test.networks.VoltageControlNetworkFactory;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import org.apache.commons.math3.complex.Complex;
 import org.junit.jupiter.api.Test;
 
@@ -77,7 +78,7 @@ class AdmittanceMatrixTest {
         // no equation/variable pairing (nor solver layout) is computed to build it, whatever the matrix factory
         Network network = EurostagTutorialExample1Factory.create();
         LfNetwork lfNetwork = LfNetwork.load(network, new LfNetworkLoaderImpl(), new FirstSlackBusSelector()).get(0);
-        for (MatrixFactory matrixFactory : new MatrixFactory[] {new DenseMatrixFactory(), new SparseMatrixFactory()}) {
+        for (MatrixFactory matrixFactory : FACTORIES) {
             var ySystem = AdmittanceEquationSystem.create(lfNetwork, new VariableSet<>());
             AtomicInteger pairingComputations = new AtomicInteger();
             ySystem.getEquationSystem().setVariablePairing(context -> pairingComputations.incrementAndGet());
@@ -107,7 +108,7 @@ class AdmittanceMatrixTest {
         }
     }
 
-    private static final MatrixFactory[] FACTORIES = {new DenseMatrixFactory(), new SparseMatrixFactory()};
+    private static final MatrixFactory[] FACTORIES = {new DenseMatrixFactory(), new SparseMatrixFactory(), new BlockLuMatrixFactory()};
 
     private static Complex y(DenseMatrix m, VariableSet<AdmittanceVariableType> variables, AdmittanceEquationSystem ySystem, LfBus equationBus, LfBus variableBus) {
         // rows of the matrix: variables, columns: equations; d(Ix + j Iy)/dVx

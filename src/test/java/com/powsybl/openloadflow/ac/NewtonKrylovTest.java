@@ -16,6 +16,7 @@ import com.powsybl.loadflow.LoadFlow;
 import com.powsybl.loadflow.LoadFlowParameters;
 import com.powsybl.loadflow.LoadFlowResult;
 import com.powsybl.math.matrix.DenseMatrixFactory;
+import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.math.matrix.SparseMatrixFactory;
 import com.powsybl.openloadflow.OpenLoadFlowParameters;
 import com.powsybl.openloadflow.OpenLoadFlowProvider;
@@ -24,6 +25,7 @@ import com.powsybl.openloadflow.ac.solver.NewtonRaphsonFactory;
 import com.powsybl.openloadflow.ac.solver.StateVectorScalingMode;
 import com.powsybl.openloadflow.network.SlackBusSelectionMode;
 import com.powsybl.openloadflow.test.networks.EurostagFactory;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -88,25 +90,28 @@ class NewtonKrylovTest {
     }
 
     /**
-     * KINSOL solves with its own sparse linear solver: with another matrix factory (here the dense LU), the
+     * KINSOL solves with its own sparse linear solver: with another matrix factory (the dense LU, the block LU), the
      * Jacobian is converted to a sparse matrix and its values copied at each update: the same matrices, hence the same
      * iterations and results up to rounding. The Eurostag network, and its lossless variant, whose Jacobian has zero
      * derivatives at the flat start that become non-zero.
      */
     @ParameterizedTest(name = "lossless={0}")
     @ValueSource(booleans = {false, true})
-    void denseMatrixFactory(boolean lossless) {
+    void otherMatrixFactories(boolean lossless) {
         Network expected = network(lossless);
         LoadFlowResult expectedResult = loadFlowRunner.run(expected, parameters);
         assertSame(LoadFlowResult.ComponentResult.Status.CONVERGED, expectedResult.getComponentResults().get(0).getStatus());
-        Network network = network(lossless);
-        LoadFlowResult result = new LoadFlow.Runner(new OpenLoadFlowProvider(new DenseMatrixFactory())).run(network, parameters);
-        assertSame(LoadFlowResult.ComponentResult.Status.CONVERGED, result.getComponentResults().get(0).getStatus());
-        assertEquals(expectedResult.getComponentResults().get(0).getIterationCount(), result.getComponentResults().get(0).getIterationCount());
-        for (Bus bus : expected.getBusView().getBuses()) {
-            Bus other = network.getBusView().getBus(bus.getId());
-            assertEquals(bus.getV(), other.getV(), 1e-9, bus.getId());
-            assertEquals(bus.getAngle(), other.getAngle(), 1e-9, bus.getId());
+        for (MatrixFactory matrixFactory : new MatrixFactory[] {new DenseMatrixFactory(), new BlockLuMatrixFactory()}) {
+            String context = matrixFactory.getClass().getSimpleName();
+            Network network = network(lossless);
+            LoadFlowResult result = new LoadFlow.Runner(new OpenLoadFlowProvider(matrixFactory)).run(network, parameters);
+            assertSame(LoadFlowResult.ComponentResult.Status.CONVERGED, result.getComponentResults().get(0).getStatus(), context);
+            assertEquals(expectedResult.getComponentResults().get(0).getIterationCount(), result.getComponentResults().get(0).getIterationCount(), context);
+            for (Bus bus : expected.getBusView().getBuses()) {
+                Bus other = network.getBusView().getBus(bus.getId());
+                assertEquals(bus.getV(), other.getV(), 1e-9, context + " " + bus.getId());
+                assertEquals(bus.getAngle(), other.getAngle(), 1e-9, context + " " + bus.getId());
+            }
         }
     }
 

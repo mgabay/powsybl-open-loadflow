@@ -224,6 +224,18 @@ class BlockLuDecompositionTest {
         }
         MatrixException e = assertThrows(MatrixException.class, m::decomposeLU);
         assertInstanceOf(SingularMatrixException.class, e.getCause());
+        // same without structural diagonal (paired by a matching of these values: no second analysis)
+        Matrix noDiagonal = new BlockLuMatrixFactory().create(3, 3, 6);
+        double[][] singularNoDiagonal = {{0, 1, 1}, {1, 0, 1}, {1, -1, 0}};
+        for (int j = 0; j < 3; j++) {
+            for (int i = 0; i < 3; i++) {
+                if (i != j) {
+                    noDiagonal.set(i, j, singularNoDiagonal[i][j]);
+                }
+            }
+        }
+        MatrixException e2 = assertThrows(MatrixException.class, noDiagonal::decomposeLU);
+        assertInstanceOf(SingularMatrixException.class, e2.getCause());
 
         // regular at the decomposition, singular at an update, regular again at the next one (Newton-Raphson retries
         // a failed update(true) with update(false), and later iterations go on with the same decomposition)
@@ -250,6 +262,86 @@ class BlockLuDecompositionTest {
             double[] x = {9, 19, 34};
             lu.solve(x);
             assertArrayEquals(new double[] {1, 1, 1}, x, 1e-14);
+            // all values zero: singular with the pairing of the analysis and without any matching of the values
+            m.reset();
+            assertThrows(MatrixException.class, lu::update);
+        }
+    }
+
+    /**
+     * Matrices whose entry at row {@code (j + 1) % n} dominates column {@code j} at the decomposition, so that the
+     * columns are matched with these rows, then vanishes (as the entries of a structure mapped onto a reference
+     * structure), leaving the regular permutation matrix of the entries at rows {@code (j + 2) % n}, whose static pivots
+     * on the matched pairing are all zero. The solver alone reports some of them singular (orders 5, 8 and 9: the
+     * correction of the perturbed pivots is computed from factors with a growth of 1e8): the decomposition analyses
+     * them again with a matching of the current values.
+     */
+    @Test
+    void testUpdateWithPivotsVanishingFromTheMatchedPairing() {
+        for (int n = 3; n <= 12; n++) {
+            Matrix m = new BlockLuMatrixFactory().create(n, n, 2 * n);
+            int[] matched = new int[n];
+            int[] other = new int[n];
+            for (int j = 0; j < n; j++) {
+                int matchedRow = (j + 1) % n;
+                int otherRow = (j + 2) % n;
+                if (matchedRow < otherRow) {
+                    matched[j] = m.addAndGetIndex(matchedRow, j, 10);
+                    other[j] = m.addAndGetIndex(otherRow, j, 1);
+                } else {
+                    other[j] = m.addAndGetIndex(otherRow, j, 1);
+                    matched[j] = m.addAndGetIndex(matchedRow, j, 10);
+                }
+            }
+            try (BlockLuDecomposition lu = (BlockLuDecomposition) m.decomposeLU()) {
+                assertFalse(lu.isDiagonalPairing());
+                for (int j = 0; j < n; j++) {
+                    m.setAtIndex(matched[j], 0);
+                    m.setAtIndex(other[j], j + 1d);
+                }
+                lu.update(false);
+                // x = 1: b_i = A(i, j) with i = (j + 2) % n
+                double[] x = new double[n];
+                for (int j = 0; j < n; j++) {
+                    x[(j + 2) % n] = j + 1d;
+                }
+                lu.solve(x);
+                for (int i = 0; i < n; i++) {
+                    assertEquals(1, x[i], 1e-14, "order " + n);
+                }
+            }
+        }
+    }
+
+    /**
+     * Full structural diagonal holding zeros, regular through the off-diagonal entries (a cyclic permutation): when the
+     * diagonal pairing gives a singular verdict, the decomposition analyses the matrix again with a matching of its
+     * values.
+     */
+    @Test
+    void testDecompositionWithZeroDiagonalValues() {
+        for (int n = 3; n <= 12; n++) {
+            Matrix m = new BlockLuMatrixFactory().create(n, n, 2 * n);
+            for (int j = 0; j < n; j++) {
+                int row = (j + 1) % n;
+                if (row < j) {
+                    m.set(row, j, j + 1d);
+                    m.set(j, j, 0);
+                } else {
+                    m.set(j, j, 0);
+                    m.set(row, j, j + 1d);
+                }
+            }
+            try (LUDecomposition lu = m.decomposeLU()) {
+                double[] x = new double[n];
+                for (int j = 0; j < n; j++) {
+                    x[(j + 1) % n] = j + 1d;
+                }
+                lu.solve(x);
+                for (int i = 0; i < n; i++) {
+                    assertEquals(1, x[i], 1e-14, "order " + n);
+                }
+            }
         }
     }
 

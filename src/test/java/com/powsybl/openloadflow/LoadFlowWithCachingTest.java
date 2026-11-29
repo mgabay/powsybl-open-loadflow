@@ -242,7 +242,9 @@ class LoadFlowWithCachingTest {
         result = loadFlowRunner.run(network, parameters);
         assertEquals(LoadFlowResult.ComponentResult.Status.CONVERGED, result.getComponentResults().get(0).getStatus());
         assertEquals(1, result.getComponentResults().get(0).getIterationCount());
-        assertReactivePowerEquals(159.741, g1.getTerminal()); // Change not taken into accound because voltage regulated
+        // the target Q change of g1 is not taken into account because g1 is voltage regulated, but g1 compensates the 30 MVar
+        // of g2, g3 and g4: 189.726 MVar with a load flow without cache (one Newton-Raphson iteration here, within its tolerance)
+        assertEquals(189.726, g1.getTerminal().getQ(), 1e-2);
         assertReactivePowerEquals(-310.0, g2.getTerminal());
         assertReactivePowerEquals(-140.0, g3.getTerminal());
         assertReactivePowerEquals(-140.0, g4.getTerminal());

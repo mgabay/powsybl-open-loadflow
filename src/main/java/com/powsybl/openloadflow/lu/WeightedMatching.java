@@ -19,8 +19,10 @@ import java.util.Arrays;
  * free column {@code j}, the cost {@code c_ij = log a_j - log |a_ij| >= 0} of each entry turns the problem into a
  * minimum cost perfect matching, solved by successive shortest augmenting paths (Dijkstra on reduced costs
  * {@code c_ij - u_i - v_j >= 0}, with row and column dual variables kept so that matched entries have reduced cost 0).
- * Structural entries with a zero value get a cost far above any logarithm difference ({@value #ZERO_COST}): they are
- * used only when no perfect matching exists without them.
+ * Structural entries with a zero (or non-finite) value get a cost far above any logarithm difference
+ * ({@value #ZERO_COST}, a single entry costs at most about 1454): they are used only when no perfect matching exists
+ * without them, as long as the number of free columns times 1454 stays below that cost (about 70 columns; beyond, a
+ * matching with one structural zero could cost less than one without, which only matters for nearly singular remainders).
  * <p>
  * Deterministic: columns are augmented in increasing order, ties of the heap broken by the smallest row.
  *

@@ -36,6 +36,7 @@ class LuOptionsTest {
         assertFalse(o.rescaleEveryFactorization());
         assertEquals(32, o.panelWidth());
         assertFalse(o.supervariables());
+        assertFalse(o.forceFallback());
     }
 
     @Test
@@ -58,6 +59,7 @@ class LuOptionsTest {
                 .rescaleEveryFactorization(true)
                 .panelWidth(64)
                 .supervariables(true)
+                .forceFallback(true)
                 .build();
         assertEquals(LuOptions.KernelSelection.SCALAR, o.kernel());
         assertEquals(0, o.maxPaddingFraction());
@@ -76,6 +78,7 @@ class LuOptionsTest {
         assertTrue(o.rescaleEveryFactorization());
         assertEquals(64, o.panelWidth());
         assertTrue(o.supervariables());
+        assertTrue(o.forceFallback());
         assertEquals(o, o.toBuilder().build());
         assertEquals(LuOptions.DEFAULT, LuOptions.DEFAULT.toBuilder().build());
     }

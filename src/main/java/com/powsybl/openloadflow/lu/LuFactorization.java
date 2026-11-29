@@ -29,13 +29,18 @@ import java.util.Objects;
  *     <li>a pivot whose scaled magnitude is below {@link LuOptions#perturbationThreshold()} is perturbed (static
  *     pivoting), and the perturbation is corrected exactly in every solve by the Sherman-Morrison-Woodbury formula
  *     ({@link LowRankCorrection}, up to {@value LowRankCorrection#MAX_RANK} perturbed pivots; beyond, refinement corrects
- *     them and the matrix is reported singular if the refinement of the singularity check does not converge);</li>
+ *     them);</li>
+ *     <li>when a refined solve still misses {@value #REFINEMENT_FAILURE}, the factorization is replaced, for its values,
+ *     by a sparse LU with threshold partial pivoting ({@link PivotingLu}, decision D23), used by the solves until the
+ *     next factorization (reported as {@link FactorizationReport.Kind#FALLBACK}; it allocates, the one exception to
+ *     the allocation-free steady state);</li>
  *     <li>when a pivot was perturbed or the smallest scaled pivot is below {@link LuOptions#singularPivotThreshold()},
  *     the 1-norm condition number of the scaled matrix is estimated with these corrected solves, and the matrix is
  *     reported singular above {@link LuOptions#singularConditionThreshold()}, or when the correction itself is
  *     singular.</li>
  * </ul>
- * Workspaces are allocated at creation or at first use: in steady state, factorizations and solves allocate nothing.
+ * Workspaces are allocated at creation or at first use: in steady state, factorizations and solves allocate nothing
+ * (except the fallback).
  * <p>
  * Not thread-safe: use one instance per thread (instances of the same analysis are independent).
  *
@@ -154,6 +159,12 @@ public final class LuFactorization implements AutoCloseable {
     private FactorizationReport.Kind lastKind = FactorizationReport.Kind.FULL;
     private double lastChangedFraction = 1;
 
+    /** Threshold-pivoting factorization replacing the static one for the values of the last factorization, or null. */
+    private PivotingLu fallback;
+
+    /** Whether a checked solve since the last factorization missed the accuracy target. */
+    private boolean accuracyTargetMissed;
+
     // multiple right-hand side workspaces, allocated at first use: interleaved panel and one column
     private double[] panel;
     private double[] column;
@@ -209,11 +220,22 @@ public final class LuFactorization implements AutoCloseable {
         checkOpen();
         int nnz = checkValues(map, values);
         long start = System.nanoTime();
-        beginFactorization(map, values, false);
+        boolean rescaled = beginFactorization(map, values, false);
         workingState = DIRTY_ALL;
         lastKind = FactorizationReport.Kind.FULL;
         lastChangedFraction = 1;
         int status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), allBlocks, allBlocks.length);
+        if (!rescaled && status == Factors.OK && (factors.perturbed > 0 || factors.minPivot < options.singularPivotThreshold())) {
+            // reused scale factors (decision D18, P3) can be far from the values of a diverging Newton iterate (rows off
+            // by up to 2^24 on the stressed RTE dumps), which brings good pivots near the perturbation and singularity
+            // thresholds: before perturbing or checking singularity, factorize again with fresh scale factors (the
+            // work vector is clean after a successful kernel run). A matrix that stays near-singular on a fixed pattern
+            // pays this retry at each factorization reusing scale factors, a rare and acceptable cost
+            computeScaling(map.pattern, values);
+            scaledMap = map;
+            counters.rescaleRetries++;
+            status = kernel.factorize(factors, map, values, options.perturbationThreshold(), options.perturbation(), allBlocks, allBlocks.length);
+        }
         completeFactorization(values, nnz, start, status);
     }
 
@@ -233,19 +255,23 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * State reset before a factorization, scale factors (D18) unless kept: a partial factorization computes those of
-     * its changed blocks itself.
+     * its changed blocks itself. Returns whether the scale factors were computed for these values.
      */
-    private void beginFactorization(EntryMap map, double[] values, boolean keepScaling) {
+    private boolean beginFactorization(EntryMap map, double[] values, boolean keepScaling) {
         factorized = false;
+        fallback = null;
+        accuracyTargetMissed = false;
         snapshotValid = false;
         conditionEstimate = Double.NaN;
-        if (!keepScaling && (!scaled || options.rescaleEveryFactorization() || map != scaledMap)) {
+        boolean rescale = !keepScaling && (!scaled || options.rescaleEveryFactorization() || map != scaledMap);
+        if (rescale) {
             // scale factors depend on the pattern: recomputed after an entry map change (decision D18)
             computeScaling(map.pattern, values);
             scaled = true;
             scaledMap = map;
         }
         currentMap = map;
+        return rescale;
     }
 
     /** Status of the kernel, perturbation correction, refinement trigger and singularity verdict, counters. */
@@ -288,19 +314,24 @@ public final class LuFactorization implements AutoCloseable {
             // (requirement R46); the backward error cannot tell them apart, the condition number can
             // the estimate's refined solves are the only ones between the two reads of the failure counter
             long failuresBefore = counters.refinementFailures;
+            boolean fallbackBefore = fallback != null;
             conditionEstimate = estimateCondition(snapshot);
-            if (factors.perturbed > LowRankCorrection.MAX_RANK && counters.refinementFailures > failuresBefore) {
+            if (fallback == null && factors.perturbed > LowRankCorrection.MAX_RANK && counters.refinementFailures > failuresBefore) {
                 // beyond the correction's rank, the solves are those of the perturbed matrix: the estimate then
-                // measures it rather than the matrix, and only the refinement of the estimate's solves can show that
-                // the perturbations cannot be corrected (exactly singular matrices); without a robust fallback
-                // factorization, report the matrix singular rather than return inaccurate solves (requirement R47).
-                // Limit: a regular matrix with more than 8 bad static pivots whose refinement converges more slowly
-                // than its budget is reported singular too, until the threshold-pivoting fallback exists. Otherwise
-                // (no or correctable perturbations) the condition estimate decides.
-                fail(start);
-                throw new SingularMatrixException("Singular matrix: " + factors.perturbed + " perturbed pivots (more than "
-                        + LowRankCorrection.MAX_RANK + " corrected) and refinement does not converge (smallest scaled pivot "
-                        + factors.minPivot + ")");
+                // measures it rather than the matrix, and the refinement of the estimate's solves shows that the
+                // perturbations cannot be corrected. The threshold-pivoting fallback factorizes the matrix itself
+                // (decision D23); if it finds no acceptable pivot, the matrix is singular (requirement R47)
+                if (!activateFallback()) {
+                    fail(start);
+                    throw new SingularMatrixException("Singular matrix: " + factors.perturbed + " perturbed pivots (more than "
+                            + LowRankCorrection.MAX_RANK + " corrected), refinement does not converge and threshold pivoting finds no "
+                            + "pivot (smallest scaled pivot " + factors.minPivot + ")");
+                }
+            }
+            if (!fallbackBefore && fallback != null) {
+                // the fallback took over (during the estimate's refined solves or just above): estimate again with its
+                // solves only, which then decide
+                conditionEstimate = estimateCondition(snapshot);
             }
             if (!(conditionEstimate <= options.singularConditionThreshold())) {
                 fail(start);
@@ -309,7 +340,24 @@ public final class LuFactorization implements AutoCloseable {
                         + factors.minPivot + ", " + factors.perturbed + " perturbed pivots)");
             }
         }
+        if (options.forceFallback() && fallback == null) {
+            // tests: every factorization replaced by the threshold-pivoting fallback
+            if (!snapshotValid) {
+                if (snapshot == null || snapshot.length < nnz) {
+                    snapshot = new double[nnz];
+                }
+                System.arraycopy(values, 0, snapshot, 0, nnz);
+                snapshotValid = true;
+            }
+            if (!activateFallback()) {
+                // not reached in practice: the static path reports exactly singular matrices first; kept as the
+                // fallback's own verdict
+                fail(start);
+                throw new SingularMatrixException("Singular matrix: threshold pivoting finds no pivot");
+            }
+        }
         factorized = true;
+        accuracyTargetMissed = false; // the internal solves of the singularity check do not count
         lastBackwardError = Double.NaN;
         lastRefinementSteps = 0;
         lastFactorizationNanos = System.nanoTime() - start;
@@ -459,6 +507,7 @@ public final class LuFactorization implements AutoCloseable {
         counters.partialPathBlocks += pathCount;
     }
 
+    /** Full factorization instead of a partial one, with the current (reference or mixed) scale factors kept. */
     private void fullInsteadOfPartial(EntryMap map, double[] values) {
         counters.partialRequestedFullPerformed++;
         factorize(map, values);
@@ -625,6 +674,8 @@ public final class LuFactorization implements AutoCloseable {
         }
         restoreWorkingState();
         factorized = true;
+        fallback = null;
+        accuracyTargetMissed = false;
         currentMap = referenceMap;
         scaledMap = referenceMap;
         scaled = true;
@@ -787,7 +838,9 @@ public final class LuFactorization implements AutoCloseable {
         }
         long start = System.nanoTime();
         LuOptions.AccuracyPolicy policy = options.accuracyPolicy();
-        if (policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && refinementArmed) {
+        // solves with the threshold-pivoting fallback are always checked: it only replaces factorizations that
+        // missed the accuracy target (or is forced in tests), so the check is rare and keeps the R41 guarantee
+        if (policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && (refinementArmed || fallback != null)) {
             solveRefined(b, transposed);
         } else {
             solveUnrefined(b, transposed);
@@ -803,6 +856,10 @@ public final class LuFactorization implements AutoCloseable {
 
     /** Triangular solves only, through the slot permutation. */
     private void solveUnrefined(double[] b, boolean transposed) {
+        if (fallback != null) {
+            fallback.solve(b, transposed);
+            return;
+        }
         // A x = b: equations are rows (b indexed by rows), unknowns are columns; A^T x = b: the opposite
         int[] in = transposed ? analysis.columnOfSlot : analysis.rowOfSlot;
         int[] out = transposed ? analysis.rowOfSlot : analysis.columnOfSlot;
@@ -857,7 +914,7 @@ public final class LuFactorization implements AutoCloseable {
         }
         LuOptions.AccuracyPolicy policy = options.accuracyPolicy();
         boolean oneByOne = policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && refinementArmed
-                || correctionActive;
+                || correctionActive || fallback != null;
         if (oneByOne) {
             // refinement and the perturbation correction work on single vectors
             if (column == null) {
@@ -1032,7 +1089,8 @@ public final class LuFactorization implements AutoCloseable {
                                    int outOffset, boolean transposed) {
         int n = analysis.n;
         LuOptions.AccuracyPolicy policy = options.accuracyPolicy();
-        if (policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && refinementArmed || correctionActive) {
+        if (policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && refinementArmed || correctionActive
+                || fallback != null) {
             // refinement and the perturbation correction work on full vectors: dense solve, then extraction
             if (sparseDense == null) {
                 sparseDense = new double[n];
@@ -1170,7 +1228,7 @@ public final class LuFactorization implements AutoCloseable {
         System.arraycopy(x, 0, rhs, 0, n);
         solveUnrefined(x, transposed);
         double berr = backwardError(snapshot, x, rhs, transposed, residual);
-        int budget = factors.perturbed > 0 ? options.refinementMaxStepsPerturbed() : options.refinementMaxSteps();
+        int budget = factors.perturbed > 0 && fallback == null ? options.refinementMaxStepsPerturbed() : options.refinementMaxSteps();
         int steps = 0;
         while (berr > REFINEMENT_TARGET && steps < budget) {
             System.arraycopy(residual, 0, correction, 0, n);
@@ -1196,7 +1254,62 @@ public final class LuFactorization implements AutoCloseable {
         counters.refinementSteps += steps;
         if (!(berr <= REFINEMENT_FAILURE)) {
             counters.refinementFailures++;
+            accuracyTargetMissed = true;
+            if (fallback == null && snapshotValid && Double.isFinite(berr) && activateFallback()) {
+                // static pivoting and refinement cannot reach the target for these values: solve again with the
+                // threshold-pivoting fallback, used by the following solves until the next factorization (D23); a
+                // non-finite residual comes from non-finite data, which another factorization does not change
+                System.arraycopy(rhs, 0, x, 0, n);
+                accuracyTargetMissed = false;
+                solveRefined(x, transposed);
+            }
         }
+    }
+
+    /**
+     * Replaces the factorization, for the values of the last factorization (the snapshot), by a sparse LU with
+     * threshold partial pivoting ({@link PivotingLu}, decision D23 step 3). It allocates (documented exception to the
+     * allocation-free steady state). Returns false, and keeps the static factors, if it finds no acceptable pivot.
+     */
+    private boolean activateFallback() {
+        int n = analysis.n;
+        int[] columnOrder = new int[n];
+        int[] preferredRow = new int[n];
+        int k = 0;
+        for (int slot = 0; slot < analysis.columnOfSlot.length; slot++) {
+            int c = analysis.columnOfSlot[slot];
+            if (c >= 0) {
+                columnOrder[k++] = c;
+                preferredRow[c] = analysis.rowOfSlot[slot];
+            }
+        }
+        // fresh scale factors of these values (decision D18: recomputed after a fallback), for the threshold test of the
+        // pivot choice and for the next factorization; the working state then differs from any reference
+        // (restored if the fallback fails: the static factors, still in use then, were computed with the previous ones)
+        double[][] saved = {factors.rowScale.clone(), factors.colScale.clone(), factors.colMaxScaled.clone(), rowScale.clone(), colScale.clone()};
+        boolean savedScaled = scaled;
+        EntryMap savedMap = scaledMap;
+        int savedState = workingState;
+        computeScaling(currentPattern(), snapshot);
+        scaled = true;
+        scaledMap = currentMap;
+        workingState = DIRTY_ALL;
+        PivotingLu lu = PivotingLu.factorize(currentPattern(), snapshot, columnOrder, preferredRow, rowScale, colScale);
+        if (lu == null) {
+            double[][] targets = {factors.rowScale, factors.colScale, factors.colMaxScaled, rowScale, colScale};
+            for (int t = 0; t < targets.length; t++) {
+                System.arraycopy(saved[t], 0, targets[t], 0, saved[t].length);
+            }
+            scaled = savedScaled;
+            scaledMap = savedMap;
+            workingState = savedState;
+            return false;
+        }
+        fallback = lu;
+        correctionActive = false;
+        lastKind = FactorizationReport.Kind.FALLBACK;
+        counters.fallbacks++;
+        return true;
     }
 
     /**
@@ -1412,9 +1525,21 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Returns the componentwise backward error of the last solve when it was checked (refined solves), NaN otherwise.
+     * Above {@value #REFINEMENT_FAILURE}, that solve missed the accuracy target (see {@link #accuracyTargetMissed()}).
      */
     public double lastBackwardError() {
         return lastBackwardError;
+    }
+
+    /**
+     * Returns whether a checked solve since the last factorization ended with a backward error above
+     * {@value #REFINEMENT_FAILURE} (or not finite), refinement and the threshold-pivoting fallback included: the
+     * accuracy target (requirement R41) was missed and the caller should treat the solution as unreliable (R47). Not
+     * seen on real data; possible with non-finite right-hand sides, or a fallback that finds no pivot or stays
+     * inaccurate. Reset by the next factorization; unchecked solves (refinement not armed) never set it.
+     */
+    public boolean accuracyTargetMissed() {
+        return accuracyTargetMissed;
     }
 
     /**

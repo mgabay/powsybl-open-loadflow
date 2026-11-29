@@ -67,6 +67,9 @@ import java.util.Objects;
  *                   allocate a panel of {@code 8 * panelWidth} bytes per unknown at first use. Default 32: on RTE 6515
  *                   (32 right-hand sides, gather and scatter included), 45 to 51 us per right-hand side, against 56 for
  *                   16, 65 for 8, 88 for 4 and 115 one at a time; the panel then takes 3.3 MB
+ * @param forceFallback whether every factorization is replaced by the threshold-pivoting fallback (tests of the
+ *                      fallback on the whole test suite; default false); a return to the reference factorization
+ *                      ({@link LuFactorization#restoreReference()}) restores the static factors
  * @param supervariables whether single-column items with the same couplings are grouped by pairs into 2x2 blocks
  *                       (decision D12 of the design, for matrices given without their blocks, such as through a
  *                       generic matrix adapter). Default false: the caller's items are used as given
@@ -88,7 +91,8 @@ public record LuOptions(KernelSelection kernel,
                         int refinementMaxStepsPerturbed,
                         boolean rescaleEveryFactorization,
                         int panelWidth,
-                        boolean supervariables) {
+                        boolean supervariables,
+                        boolean forceFallback) {
 
     /**
      * Kernel block size selection.
@@ -184,6 +188,7 @@ public record LuOptions(KernelSelection kernel,
         private boolean rescaleEveryFactorization = false;
         private int panelWidth = 32;
         private boolean supervariables = false;
+        private boolean forceFallback = false;
 
         private Builder() {
         }
@@ -206,6 +211,7 @@ public record LuOptions(KernelSelection kernel,
             rescaleEveryFactorization = o.rescaleEveryFactorization;
             panelWidth = o.panelWidth;
             supervariables = o.supervariables;
+            forceFallback = o.forceFallback;
         }
 
         /** Sets {@link LuOptions#kernel()}. */
@@ -310,6 +316,12 @@ public record LuOptions(KernelSelection kernel,
             return this;
         }
 
+        /** Sets {@link LuOptions#forceFallback()}. */
+        public Builder forceFallback(boolean value) {
+            forceFallback = value;
+            return this;
+        }
+
         /**
          * Builds the options.
          *
@@ -319,7 +331,7 @@ public record LuOptions(KernelSelection kernel,
             return new LuOptions(kernel, maxPaddingFraction, denseNodeMinDegree, denseNodeFactor, orderingWorkCapFactor,
                     perturbation, perturbationThreshold, maxLThreshold, rgrowthThreshold, singularPivotThreshold,
                     singularConditionThreshold, accuracyPolicy, refinementMaxSteps, refinementMaxStepsPerturbed,
-                    rescaleEveryFactorization, panelWidth, supervariables);
+                    rescaleEveryFactorization, panelWidth, supervariables, forceFallback);
         }
     }
 }

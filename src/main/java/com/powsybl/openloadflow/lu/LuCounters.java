@@ -29,6 +29,8 @@ public final class LuCounters {
     long partialChangedBlocks;
     long partialPathBlocks;
     long restores;
+    long fallbacks;
+    long rescaleRetries;
     long solveNanos;
     long conditionEstimates;
     long refinedSolves;
@@ -112,6 +114,22 @@ public final class LuCounters {
     /** Returns the number of returns to the reference ({@link LuFactorization#restoreReference()}). */
     public long getRestores() {
         return restores;
+    }
+
+    /**
+     * Returns the number of factorizations replaced by the threshold-pivoting fallback (static pivoting and refinement
+     * could not reach the accuracy target, or {@link LuOptions#forceFallback()}).
+     */
+    public long getFallbacks() {
+        return fallbacks;
+    }
+
+    /**
+     * Returns the number of factorizations done again with fresh scale factors because the reused ones put a pivot
+     * below the singularity check or perturbation threshold.
+     */
+    public long getRescaleRetries() {
+        return rescaleRetries;
     }
 
     /** Returns the number of condition estimates (singularity checks and calls of {@link LuFactorization#conditionEstimate(double[])}). */

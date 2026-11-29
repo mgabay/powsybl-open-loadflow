@@ -34,7 +34,10 @@ import java.util.Arrays;
  */
 final class LowRankCorrection {
 
-    /** Largest rank handled; beyond it the correction is not used (static pivoting then relies on refinement). */
+    /**
+     * Largest rank handled; beyond it the correction is not used (static pivoting then relies on refinement, and the
+     * factorization reports the matrix singular when refinement does not converge).
+     */
     static final int MAX_RANK = 8;
 
     /** Solves with the factorized matrix {@code M}, in slot numbering, in place. */

@@ -98,6 +98,14 @@ public final class LuFactorization implements AutoCloseable {
     private double[] estimatorRowScale;
     private double[] estimatorColScale;
 
+    // sparse solve workspaces, allocated at first use: slot vector (all zero between solves), block marks and lists
+    private double[] sparseY;
+    private int[] blockMark;
+    private int markStamp;
+    private int[] forwardBlocks;
+    private int[] backwardBlocks;
+    private double[] sparseDense;
+
     private boolean scaled;
 
     private boolean factorized;
@@ -370,6 +378,210 @@ public final class LuFactorization implements AutoCloseable {
         } else {
             kernel.solve(factors, v);
         }
+    }
+
+    /**
+     * Solves {@code A x = b} (or {@code A^T x = b}) for a sparse right-hand side and returns selected entries of the
+     * solution only (decisions D31 and D43 of the design: the primary path of sensitivity analysis).
+     * <p>
+     * The forward solve runs on the blocks reached by the right-hand side, the union of the elimination tree paths from
+     * its blocks to the roots, and the backward solve on the union of the paths from the requested blocks: the other
+     * entries of the solution are not computed. Each computed entry goes through the same operations, in the same
+     * order, as in a dense solve, so the outputs are bitwise equal to the corresponding entries of
+     * {@link #solve(double[])} (up to the sign of exact zeros). When the factorization armed refinement (or with the
+     * {@link LuOptions.AccuracyPolicy#STRICT} policy), or when perturbed pivots are corrected, the solve is done densely
+     * through {@link #solve(double[])} or {@link #solveTransposed(double[])} (refinement needs the full residual) and
+     * the outputs extracted from it.
+     *
+     * @param rhsIndex indices of the non-zeros of {@code b} (rows of {@code A} for {@code A x = b}, columns for
+     *                 {@code A^T x = b}); duplicates are summed
+     * @param rhsValue values of the non-zeros
+     * @param rhsCount number of non-zeros
+     * @param outIndex indices of the requested entries of {@code x} (columns of {@code A} for {@code A x = b}, rows for
+     *                 {@code A^T x = b}), in any order, duplicates allowed
+     * @param outCount number of requested entries
+     * @param out receives {@code x[outIndex[k]]} at {@code out[k]}
+     * @param transposed whether to solve {@code A^T x = b}
+     * @throws IllegalStateException if there is no valid factorization
+     * @throws IllegalArgumentException if an index is out of range or an array too short
+     */
+    public void solveSparse(int[] rhsIndex, double[] rhsValue, int rhsCount, int[] outIndex, int outCount, double[] out, boolean transposed) {
+        checkFactorized();
+        checkSparseArguments(rhsIndex, rhsValue, 0, rhsCount, outIndex, outCount, out, outCount);
+        solveSparseColumn(rhsIndex, rhsValue, 0, rhsCount, outIndex, outCount, out, 0, transposed);
+    }
+
+    /**
+     * Batched {@link #solveSparse(int[], double[], int, int[], int, double[], boolean)}: several sparse right-hand
+     * sides given column by column (compressed columns), the same requested entries for all.
+     *
+     * @param rhsStart start of each right-hand side in {@code rhsIndex} and {@code rhsValue}, {@code rhsColumns + 1}
+     *                 values, non-decreasing
+     * @param rhsColumns number of right-hand sides
+     * @param out receives {@code x_r[outIndex[k]]} at {@code out[r * outCount + k]} for right-hand side {@code r}
+     * @throws IllegalStateException if there is no valid factorization
+     * @throws IllegalArgumentException if an index is out of range or an array too short
+     */
+    public void solveSparse(int[] rhsStart, int[] rhsIndex, double[] rhsValue, int rhsColumns, int[] outIndex, int outCount, double[] out,
+                            boolean transposed) {
+        checkFactorized();
+        Objects.requireNonNull(rhsStart);
+        if (rhsColumns < 0 || rhsStart.length < rhsColumns + 1) {
+            throw new IllegalArgumentException("Invalid number of right-hand sides: " + rhsColumns);
+        }
+        for (int r = 0; r < rhsColumns; r++) {
+            if (rhsStart[r] < 0 || rhsStart[r + 1] < rhsStart[r]) {
+                throw new IllegalArgumentException("Right-hand side starts decrease at " + r);
+            }
+        }
+        int start = rhsColumns > 0 ? rhsStart[0] : 0;
+        int end = rhsColumns > 0 ? rhsStart[rhsColumns] : 0;
+        checkSparseArguments(rhsIndex, rhsValue, start, end, outIndex, outCount, out, (long) rhsColumns * outCount);
+        for (int r = 0; r < rhsColumns; r++) {
+            solveSparseColumn(rhsIndex, rhsValue, rhsStart[r], rhsStart[r + 1], outIndex, outCount, out, r * outCount, transposed);
+        }
+    }
+
+    private void checkSparseArguments(int[] rhsIndex, double[] rhsValue, int rhsFrom, int rhsTo, int[] outIndex, int outCount, double[] out,
+                                      long outSize) {
+        Objects.requireNonNull(rhsIndex);
+        Objects.requireNonNull(rhsValue);
+        Objects.requireNonNull(outIndex);
+        Objects.requireNonNull(out);
+        int n = analysis.n;
+        if (rhsFrom < 0 || rhsTo < rhsFrom || rhsIndex.length < rhsTo || rhsValue.length < rhsTo) {
+            throw new IllegalArgumentException("Right-hand side arrays too short or negative count");
+        }
+        if (outCount < 0 || outIndex.length < outCount || out.length < outSize) {
+            throw new IllegalArgumentException("Output arrays too short or negative count");
+        }
+        for (int q = rhsFrom; q < rhsTo; q++) {
+            if (rhsIndex[q] < 0 || rhsIndex[q] >= n) {
+                throw new IllegalArgumentException("Right-hand side index out of range: " + rhsIndex[q]);
+            }
+        }
+        for (int k = 0; k < outCount; k++) {
+            if (outIndex[k] < 0 || outIndex[k] >= n) {
+                throw new IllegalArgumentException("Output index out of range: " + outIndex[k]);
+            }
+        }
+    }
+
+    private void solveSparseColumn(int[] rhsIndex, double[] rhsValue, int rhsFrom, int rhsTo, int[] outIndex, int outCount, double[] out,
+                                   int outOffset, boolean transposed) {
+        int n = analysis.n;
+        LuOptions.AccuracyPolicy policy = options.accuracyPolicy();
+        if (policy == LuOptions.AccuracyPolicy.STRICT || policy == LuOptions.AccuracyPolicy.TRIGGERED && refinementArmed || correctionActive) {
+            // refinement and the perturbation correction work on full vectors: dense solve, then extraction
+            if (sparseDense == null) {
+                sparseDense = new double[n];
+            }
+            Arrays.fill(sparseDense, 0);
+            for (int q = rhsFrom; q < rhsTo; q++) {
+                sparseDense[rhsIndex[q]] += rhsValue[q];
+            }
+            solve(sparseDense, transposed);
+            for (int k = 0; k < outCount; k++) {
+                out[outOffset + k] = sparseDense[outIndex[k]];
+            }
+            counters.sparseSolves++;
+            return;
+        }
+        long start = System.nanoTime();
+        ensureSparseWorkspaces();
+        int[] inSlot = transposed ? analysis.slotOfColumn : analysis.slotOfRow;
+        int[] outSlot = transposed ? analysis.slotOfRow : analysis.slotOfColumn;
+        for (int q = rhsFrom; q < rhsTo; q++) {
+            sparseY[inSlot[rhsIndex[q]]] += rhsValue[q];
+        }
+        int forwardCount = treePaths(rhsIndex, rhsFrom, rhsTo, inSlot, forwardBlocks);
+        int backwardCount = treePaths(outIndex, 0, outCount, outSlot, backwardBlocks);
+        if (transposed) {
+            kernel.forwardDUT(factors, sparseY, forwardBlocks, forwardCount);
+            kernel.backwardLT(factors, sparseY, backwardBlocks, backwardCount);
+        } else {
+            kernel.forwardL(factors, sparseY, forwardBlocks, forwardCount);
+            kernel.backwardDU(factors, sparseY, backwardBlocks, backwardCount);
+        }
+        for (int k = 0; k < outCount; k++) {
+            out[outOffset + k] = sparseY[outSlot[outIndex[k]]];
+        }
+        // back to an all-zero vector: only the blocks of both path unions were written
+        int s = analysis.s;
+        clearBlocks(forwardBlocks, forwardCount, s);
+        clearBlocks(backwardBlocks, backwardCount, s);
+        lastBackwardError = Double.NaN;
+        lastRefinementSteps = 0;
+        counters.solves++;
+        counters.sparseSolves++;
+        if (transposed) {
+            counters.transposedSolves++;
+        }
+        counters.solveNanos += System.nanoTime() - start;
+    }
+
+    private void clearBlocks(int[] blocks, int count, int s) {
+        for (int t = 0; t < count; t++) {
+            int o = s * blocks[t];
+            for (int i = 0; i < s; i++) {
+                sparseY[o + i] = 0;
+            }
+        }
+    }
+
+    private void ensureSparseWorkspaces() {
+        if (sparseY == null) {
+            int nb = analysis.blockCount;
+            sparseY = new double[analysis.s * nb];
+            blockMark = new int[nb];
+            forwardBlocks = new int[nb];
+            backwardBlocks = new int[nb];
+        }
+    }
+
+    /**
+     * Writes into {@code blocks}, increasing, the union of the elimination tree paths from the blocks of the given
+     * caller indices to the roots, and returns its size. With a symmetric block pattern, this is the reach of the
+     * indices in both triangles: no depth-first search is needed.
+     */
+    private int treePaths(int[] index, int from, int to, int[] slotOf, int[] blocks) {
+        if (++markStamp == Integer.MAX_VALUE) {
+            Arrays.fill(blockMark, 0);
+            markStamp = 1;
+        }
+        int[] parent = analysis.symbolic.parent;
+        int shift = analysis.s - 1; // block of a slot: slot >> shift (s is 1 or 2)
+        int count = 0;
+        int min = Integer.MAX_VALUE;
+        for (int q = from; q < to; q++) {
+            int b = slotOf[index[q]] >> shift;
+            min = Math.min(min, b);
+            for (int k = b; k != -1 && blockMark[k] != markStamp; k = parent[k]) {
+                blockMark[k] = markStamp;
+                blocks[count++] = k;
+            }
+        }
+        if (count <= 64) {
+            // insertion sort of a short union
+            for (int i = 1; i < count; i++) {
+                int v = blocks[i];
+                int j = i - 1;
+                while (j >= 0 && blocks[j] > v) {
+                    blocks[j + 1] = blocks[j];
+                    j--;
+                }
+                blocks[j + 1] = v;
+            }
+        } else {
+            // long union: scan the marks above its smallest block (no allocation, unlike a library sort)
+            count = 0;
+            for (int k = min; k < blockMark.length; k++) {
+                if (blockMark[k] == markStamp) {
+                    blocks[count++] = k;
+                }
+            }
+        }
+        return count;
     }
 
     private void ensureRefinementWorkspaces() {

@@ -54,6 +54,20 @@ class LuResourcesTest {
         throw new AssertionError("no perturbed system found");
     }
 
+    private static final int[] SPARSE_INDEX = new int[3];
+    private static final double[] SPARSE_VALUE = {1, -2, 0.5};
+    private static final double[] SPARSE_OUT = new double[6];
+    private static final int[] SPARSE_START = {0, 1, 3};
+
+    /** Sparse solves, single and batched, both orientations, on indices depending on k. */
+    private static void sparseSolves(LuFactorization f, int k, int n) {
+        for (int q = 0; q < 3; q++) {
+            SPARSE_INDEX[q] = (k * 7 + 31 * q) % n;
+        }
+        f.solveSparse(SPARSE_INDEX, SPARSE_VALUE, 3, SPARSE_INDEX, 3, SPARSE_OUT, false);
+        f.solveSparse(SPARSE_START, SPARSE_INDEX, SPARSE_VALUE, 2, SPARSE_INDEX, 3, SPARSE_OUT, true);
+    }
+
     @Test
     void noAllocationInSteadyState() {
         com.sun.management.ThreadMXBean bean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
@@ -78,6 +92,7 @@ class LuResourcesTest {
                     b[k % b.length] = 1;
                     f.solve(b);
                     f.solveTransposed(b);
+                    sparseSolves(f, k, m.size());
                 }
                 // the paths under test did run
                 if (c == perturbed) {
@@ -96,6 +111,7 @@ class LuResourcesTest {
                     f.factorize(a.entryMap(), values);
                     f.solve(b);
                     f.solveTransposed(b);
+                    sparseSolves(f, k, m.size());
                 }
                 long allocated = allocatedBytes() - before - overhead;
                 assertEquals(0, allocated, "allocated bytes with " + name);

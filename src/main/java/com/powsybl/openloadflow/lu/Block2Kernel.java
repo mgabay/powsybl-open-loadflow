@@ -222,33 +222,43 @@ final class Block2Kernel implements NumericKernel {
     }
 
     @Override
-    public void solve(Factors f, double[] y) {
+    public void forwardL(Factors f, double[] y, int[] blocks, int count) {
         final Symbolic sym = f.symbolic;
-        final int nb = sym.blockCount;
         final int[] lColStart = sym.lColStart;
         final int[] lBlockRow = sym.lBlockRow;
         final double[] lx = f.lx;
-        final double[] ux = f.ux;
-        final double[] d = f.d;
-        final int[] dPiv = f.dPiv;
-        // forward L y = b, axpy over the block columns of L
-        for (int j = 0; j < nb; j++) {
+        final int end = blocks == null ? sym.blockCount : count;
+        // axpy over the block columns of L
+        for (int t = 0; t < end; t++) {
+            final int j = blocks == null ? t : blocks[t];
             final double y0 = y[2 * j];
             final double y1 = y[2 * j + 1];
-            for (int t = lColStart[j]; t < lColStart[j + 1]; t++) {
-                final int i = 2 * lBlockRow[t];
-                final int l = 4 * t;
+            for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
+                final int i = 2 * lBlockRow[p];
+                final int l = 4 * p;
                 y[i] -= lx[l] * y0 + lx[l + 2] * y1;
                 y[i + 1] -= lx[l + 1] * y0 + lx[l + 3] * y1;
             }
         }
-        // backward (D U) x = y: dot products over the block rows of D U, then D_k^-1 through its pivoted LU
-        for (int k = nb - 1; k >= 0; k--) {
+    }
+
+    @Override
+    public void backwardDU(Factors f, double[] y, int[] blocks, int count) {
+        final Symbolic sym = f.symbolic;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        final int[] dPiv = f.dPiv;
+        final int end = blocks == null ? sym.blockCount : count;
+        // dot products over the block rows of D U, then D_k^-1 through its pivoted LU
+        for (int t = end - 1; t >= 0; t--) {
+            final int k = blocks == null ? t : blocks[t];
             double t0 = y[2 * k];
             double t1 = y[2 * k + 1];
-            for (int t = lColStart[k]; t < lColStart[k + 1]; t++) {
-                final int i = 2 * lBlockRow[t];
-                final int u = 4 * t;
+            for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
+                final int i = 2 * lBlockRow[p];
+                final int u = 4 * p;
                 final double z0 = y[i];
                 final double z1 = y[i + 1];
                 t0 -= ux[u] * z0 + ux[u + 2] * z1;
@@ -257,9 +267,9 @@ final class Block2Kernel implements NumericKernel {
             y[2 * k] = t0;
             y[2 * k + 1] = t1;
             final int o = 4 * k;
-            final int p = dPiv[k];
-            final double g0 = y[2 * k + p];
-            final double g1 = y[2 * k + 1 - p] - d[o] * g0;
+            final int piv = dPiv[k];
+            final double g0 = y[2 * k + piv];
+            final double g1 = y[2 * k + 1 - piv] - d[o] * g0;
             final double z1 = g1 * d[o + 3];
             y[2 * k] = (g0 - d[o + 1] * z1) * d[o + 2];
             y[2 * k + 1] = z1;
@@ -267,40 +277,50 @@ final class Block2Kernel implements NumericKernel {
     }
 
     @Override
-    public void solveTransposed(Factors f, double[] y) {
+    public void forwardDUT(Factors f, double[] y, int[] blocks, int count) {
         final Symbolic sym = f.symbolic;
-        final int nb = sym.blockCount;
         final int[] lColStart = sym.lColStart;
         final int[] lBlockRow = sym.lBlockRow;
-        final double[] lx = f.lx;
         final double[] ux = f.ux;
         final double[] d = f.d;
         final int[] dPiv = f.dPiv;
-        // forward (D U)^T w = b: w_k = D_k^-T y_k, then axpy with U(k, j)^T over the block row k of D U
-        for (int k = 0; k < nb; k++) {
+        final int end = blocks == null ? sym.blockCount : count;
+        // w_k = D_k^-T y_k, then axpy with U(k, j)^T over the block row k of D U
+        for (int t = 0; t < end; t++) {
+            final int k = blocks == null ? t : blocks[t];
             final int o = 4 * k;
             final double g0 = y[2 * k] * d[o + 2];
             final double h1 = (y[2 * k + 1] - d[o + 1] * g0) * d[o + 3];
             final double h0 = g0 - d[o] * h1;
-            final int p = dPiv[k];
-            y[2 * k + p] = h0;
-            y[2 * k + 1 - p] = h1;
+            final int piv = dPiv[k];
+            y[2 * k + piv] = h0;
+            y[2 * k + 1 - piv] = h1;
             final double w0 = y[2 * k];
             final double w1 = y[2 * k + 1];
-            for (int t = lColStart[k]; t < lColStart[k + 1]; t++) {
-                final int i = 2 * lBlockRow[t];
-                final int u = 4 * t;
+            for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
+                final int i = 2 * lBlockRow[p];
+                final int u = 4 * p;
                 y[i] -= ux[u] * w0 + ux[u + 1] * w1;
                 y[i + 1] -= ux[u + 2] * w0 + ux[u + 3] * w1;
             }
         }
-        // backward L^T x = w, dot products with L(i, j)^T over the block columns of L
-        for (int j = nb - 1; j >= 0; j--) {
+    }
+
+    @Override
+    public void backwardLT(Factors f, double[] y, int[] blocks, int count) {
+        final Symbolic sym = f.symbolic;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] lx = f.lx;
+        final int end = blocks == null ? sym.blockCount : count;
+        // dot products with L(i, j)^T over the block columns of L
+        for (int t = end - 1; t >= 0; t--) {
+            final int j = blocks == null ? t : blocks[t];
             double t0 = y[2 * j];
             double t1 = y[2 * j + 1];
-            for (int t = lColStart[j]; t < lColStart[j + 1]; t++) {
-                final int i = 2 * lBlockRow[t];
-                final int l = 4 * t;
+            for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
+                final int i = 2 * lBlockRow[p];
+                final int l = 4 * p;
                 final double z0 = y[i];
                 final double z1 = y[i + 1];
                 t0 -= lx[l] * z0 + lx[l + 1] * z1;

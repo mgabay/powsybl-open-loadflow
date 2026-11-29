@@ -26,7 +26,8 @@
  *     {@code P A Q = L (D U)}, with {@code L} unit block lower triangular, {@code D} block diagonal and {@code D U}
  *     block upper triangular stored unnormalized.</li>
  *     <li><b>Ordering</b>: exact minimum degree on the block graph (Tinney and Walker, scheme 2), dense nodes
- *     postponed, followed by a postorder of the elimination tree.</li>
+ *     postponed, ties broken by the smallest elimination tree level, followed by a postorder of the elimination
+ *     tree.</li>
  *     <li><b>Symbolic analysis</b>: elimination tree and pattern of the factors of the symmetrized block pattern,
  *     and a map from each caller entry to its place in the factorization, computed once per structure.</li>
  *     <li><b>Numeric factorization</b>: left-looking static block LU. Pivoting is static across blocks and partial
@@ -35,6 +36,9 @@
  *     <li><b>Accuracy control</b>: growth indicators computed during the factorization arm iterative refinement only
  *     when needed; tiny pivots are perturbed and flagged; a condition estimate decides whether a matrix is reported
  *     singular.</li>
+ *     <li><b>Solves</b>: dense right-hand sides in both orientations, and sparse right-hand sides with selected
+ *     outputs, restricted to the elimination tree paths of the right-hand side and of the outputs (the pattern is
+ *     symmetrized, so these paths are the reach of both triangular solves).</li>
  * </ol>
  *
  * <h2>Accuracy policy</h2>

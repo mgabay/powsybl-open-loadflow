@@ -113,55 +113,75 @@ final class Block1Kernel implements NumericKernel {
     }
 
     @Override
-    public void solve(Factors f, double[] y) {
+    public void forwardL(Factors f, double[] y, int[] blocks, int count) {
         final Symbolic sym = f.symbolic;
-        final int nb = sym.blockCount;
         final int[] lColStart = sym.lColStart;
         final int[] lBlockRow = sym.lBlockRow;
         final double[] lx = f.lx;
-        final double[] ux = f.ux;
-        final double[] d = f.d;
-        // forward L y = b, axpy over the columns of L
-        for (int j = 0; j < nb; j++) {
+        final int end = blocks == null ? sym.blockCount : count;
+        // axpy over the columns of L
+        for (int t = 0; t < end; t++) {
+            final int j = blocks == null ? t : blocks[t];
             final double yj = y[j];
             for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
                 y[lBlockRow[p]] -= lx[p] * yj;
             }
         }
-        // backward (D U) x = y, dot products over the rows of D U (same positions as the columns of L)
-        for (int k = nb - 1; k >= 0; k--) {
-            double t = y[k];
+    }
+
+    @Override
+    public void backwardDU(Factors f, double[] y, int[] blocks, int count) {
+        final Symbolic sym = f.symbolic;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] ux = f.ux;
+        final double[] d = f.d;
+        final int end = blocks == null ? sym.blockCount : count;
+        // dot products over the rows of D U (same positions as the columns of L)
+        for (int t = end - 1; t >= 0; t--) {
+            final int k = blocks == null ? t : blocks[t];
+            double sum = y[k];
             for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
-                t -= ux[p] * y[lBlockRow[p]];
+                sum -= ux[p] * y[lBlockRow[p]];
             }
-            y[k] = t * d[k];
+            y[k] = sum * d[k];
         }
     }
 
     @Override
-    public void solveTransposed(Factors f, double[] y) {
+    public void forwardDUT(Factors f, double[] y, int[] blocks, int count) {
         final Symbolic sym = f.symbolic;
-        final int nb = sym.blockCount;
         final int[] lColStart = sym.lColStart;
         final int[] lBlockRow = sym.lBlockRow;
-        final double[] lx = f.lx;
         final double[] ux = f.ux;
         final double[] d = f.d;
-        // forward (D U)^T w = b, axpy over the rows of D U
-        for (int k = 0; k < nb; k++) {
+        final int end = blocks == null ? sym.blockCount : count;
+        // axpy over the rows of D U
+        for (int t = 0; t < end; t++) {
+            final int k = blocks == null ? t : blocks[t];
             final double w = y[k] * d[k];
             y[k] = w;
             for (int p = lColStart[k]; p < lColStart[k + 1]; p++) {
                 y[lBlockRow[p]] -= ux[p] * w;
             }
         }
-        // backward L^T x = w, dot products over the columns of L
-        for (int j = nb - 1; j >= 0; j--) {
-            double t = y[j];
+    }
+
+    @Override
+    public void backwardLT(Factors f, double[] y, int[] blocks, int count) {
+        final Symbolic sym = f.symbolic;
+        final int[] lColStart = sym.lColStart;
+        final int[] lBlockRow = sym.lBlockRow;
+        final double[] lx = f.lx;
+        final int end = blocks == null ? sym.blockCount : count;
+        // dot products over the columns of L
+        for (int t = end - 1; t >= 0; t--) {
+            final int j = blocks == null ? t : blocks[t];
+            double sum = y[j];
             for (int p = lColStart[j]; p < lColStart[j + 1]; p++) {
-                t -= lx[p] * y[lBlockRow[p]];
+                sum -= lx[p] * y[lBlockRow[p]];
             }
-            y[j] = t;
+            y[j] = sum;
         }
     }
 }

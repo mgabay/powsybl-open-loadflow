@@ -403,16 +403,20 @@ public final class LuFactorization implements AutoCloseable {
         int count = 0;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;
-        for (int c = 0; c < analysis.n; c++) {
-            int columnBlock = analysis.slotOfColumn[c] >> shift;
-            for (int e = colStart[c]; e < colStart[c + 1]; e++) {
-                if (isChanged(values[e], referenceValues[e])) {
-                    int b = Math.min(columnBlock, analysis.slotOfRow[rowIndex[e]] >> shift);
-                    if (blockMark[b] != stamp) {
-                        blockMark[b] = stamp;
-                        if (++count > cap) {
-                            return true;
-                        }
+        int nnz = colStart[analysis.n];
+        int c = 0;
+        // flat comparison (fast when changes are few, e.g. a contingency); the column of a changed entry is the column of
+        // the previous changed entry or the next one when changes are dense (a Newton iteration), searched otherwise
+        for (int e = 0; e < nnz; e++) {
+            if (isChanged(values[e], referenceValues[e])) {
+                if (e >= colStart[c + 1]) {
+                    c = e < colStart[c + 2] ? c + 1 : columnOfEntry(colStart, e);
+                }
+                int b = Math.min(analysis.slotOfColumn[c] >> shift, analysis.slotOfRow[rowIndex[e]] >> shift);
+                if (blockMark[b] != stamp) {
+                    blockMark[b] = stamp;
+                    if (++count > cap) {
+                        return true;
                     }
                 }
             }
@@ -899,16 +903,18 @@ public final class LuFactorization implements AutoCloseable {
         int count = 0;
         int[] colStart = pattern.colStart;
         int[] rowIndex = pattern.rowIndex;
-        // by column: the block of the column is known without a search per changed entry
-        for (int c = 0; c < analysis.n; c++) {
-            int columnBlock = analysis.slotOfColumn[c] >> shift;
-            for (int e = colStart[c]; e < colStart[c + 1]; e++) {
-                if (isChanged(values[e], referenceValues[e])) {
-                    int b = Math.min(columnBlock, analysis.slotOfRow[rowIndex[e]] >> shift);
-                    if (blockMark[b] != stamp) {
-                        blockMark[b] = stamp;
-                        changedList[count++] = b;
-                    }
+        int nnz = colStart[analysis.n];
+        int c = 0;
+        // flat comparison, column of each changed entry as in changedBlockCountExceeds
+        for (int e = 0; e < nnz; e++) {
+            if (isChanged(values[e], referenceValues[e])) {
+                if (e >= colStart[c + 1]) {
+                    c = e < colStart[c + 2] ? c + 1 : columnOfEntry(colStart, e);
+                }
+                int b = Math.min(analysis.slotOfColumn[c] >> shift, analysis.slotOfRow[rowIndex[e]] >> shift);
+                if (blockMark[b] != stamp) {
+                    blockMark[b] = stamp;
+                    changedList[count++] = b;
                 }
             }
         }

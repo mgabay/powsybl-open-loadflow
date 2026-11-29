@@ -159,6 +159,10 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
     private LayoutMismatch layoutMismatch; // why the current structure is not mapped onto the reference one, null if it is or if not tried
 
+    // keys of the current structure computed by a failed mapping onto the reference layout, reused for the structure
+    // built right after it (the equation system has not changed in between), or null
+    private StructureKeys unmappedStructureKeys;
+
     /**
      * Matrix of a mapped structure whose derivatives are not all elements of the reference matrix, in the physical
      * numbering of the reference structure (equations in slots, see below), with its pattern and the element index of
@@ -676,9 +680,11 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         remapped = null;
 
         // a reference chosen while the structure was invalid has to be the structure built now, not a mapped one
+        unmappedStructureKeys = null;
         if (preserveStructure && referenceStructure != null && !nextStructureIsReference) {
             layoutMismatch = mapOntoReferenceLayout();
             if (layoutMismatch == null) {
+                unmappedStructureKeys = null;
                 return MatrixInit.MAPPED_REFERENCE_MATRIX;
             }
             LOGGER.debug("Jacobian matrix structure not mapped onto the reference one: {}", layoutMismatch);
@@ -693,8 +699,10 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             return MatrixInit.NEW_MATRIX;
         }
         if (preserveStructure) {
-            structure.keys = computeStructureKeys(structure.rowCount, structure.columnCount);
+            // the keys of the failed mapping, if any, are those of this structure
+            structure.keys = unmappedStructureKeys != null ? unmappedStructureKeys : computeStructureKeys(structure.rowCount, structure.columnCount);
         }
+        unmappedStructureKeys = null;
 
         if (referenceStructure == null) {
             // no reference yet: the first structure built becomes the reference one
@@ -823,6 +831,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         JacobianReferenceLayout referenceLayout = getReferenceLayout();
         int size = referenceLayout.getSize();
         StructureKeys keys = computeStructureKeys(rowCount, columnCount);
+        unmappedStructureKeys = keys; // dropped by initMatrix if the structure is mapped
         boolean structuredLu = referenceLu instanceof StructuredLuDecomposition;
 
         // equations and variables keep the column and row they have in the reference structure

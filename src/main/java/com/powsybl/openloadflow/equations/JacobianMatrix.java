@@ -89,7 +89,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     /**
      * Jacobian entries of the current structure, with their current values, kept while {@link #matrix} is not built
      * (solver layout only), so that it can be built on demand. Also the entries just recorded by {@link #initDer()},
-     * before the solver layout is computed.
+     * before the solver layout is computed. Null, with {@link #matrix} not built, after a restore of the reference
+     * structure checked without recording entries (see {@link #restoreReferenceStructure()}): the entries are then
+     * recorded again if {@link #matrix} is needed.
      */
     private JacobianEntries entries;
 
@@ -100,9 +102,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     private JacobianSolverLayout layout;
 
     /**
-     * Number of Jacobian entries of the last structure, used as the initial capacity of the next one: consecutive
-     * structures (e.g. contingencies of a security analysis) have similar sizes, so the entries are recorded without
-     * growing their buffers.
+     * Number of Jacobian entries of the last structure recorded, used as the initial capacity of the next one:
+     * consecutive structures (e.g. contingencies of a security analysis) have similar sizes, so the entries are recorded
+     * without growing their buffers. Only a hint (not updated by a mapped or restored structure, which records none).
      */
     private int lastEntryCount = 0;
 
@@ -218,10 +220,11 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         NOT_SQUARE, // the current or the reference structure is not square: no LU decomposition
         EQUATION_ADDED, // an equation is not in the reference structure
         VARIABLE_ADDED, // a variable is not in the reference structure
-        // the same equations and variables as a reference structure with a solver layout: the structure is built and
-        // compared with the reference one instead, which reuses the reference matrix, solver layout and LU decomposition
-        // for an identical structure with the same pairing, so that solves go through the solver layout and the model
-        // matrix stays available (a mapping would permute the right-hand sides and solutions as the layout does)
+        // the same equations and variables as a reference structure with a solver layout: the structure is checked
+        // against the reference one instead, which reuses the reference matrix, solver layout (pairing) and LU
+        // decomposition for an identical structure (see restoreReferenceStructure()), so that solves go through the
+        // solver layout and the model matrix stays available (a mapping would permute the right-hand sides and
+        // solutions as the layout does)
         SAME_ITEMS_AS_PAIRED_REFERENCE,
         SLOT_CONFLICT, // an equation not in the reference structure has no free column (slot) to take
         SLOT_VARIABLE_REMOVED, // the variable of the column an equation would take is not in the current structure
@@ -459,25 +462,12 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
 
         int estimatedNonZeroValueCount = estimateNonZeroValueCount(rowCount);
 
-        // When initializing the matrix, it must be filled in the column order (in case of SparseMatrix)
-        //
-        // SingleEquations are sorted by their column number
-        // EquationArrays are sorted by their first column number (and all following column numbers are contiguous for a defined length)
-        //
-        // Example of EquationSystemIndex organization (e.g. in Fast Decoupled) with each index (corresponding to unique column number) :
-        //   0    |   1    | ... | 12 | 13 | ... | 31 | 32 | 33 | ... | 51 |   52   |   53   | ... | 64 | ... | 83 | 84 | ... | 101 |  <-- index
-        // Single | Single | ... |        Array       |        Array       | Single | Single | ... |     Array     |      Array     |
-
-        Iterator<SingleEquation<V, E>> itSortedSingleEquation = equationSystem.getIndex().getSortedSingleEquationsToSolve().iterator();
-        Iterator<EquationArray<V, E>> itSortedEquationArray = equationSystem.getIndex().getSortedEquationArraysToSolve().iterator();
-
         // derivatives are first recorded as entries: the equations keep the entry number as their matrix element index,
         // and each entry is then mapped to its element in the model matrix and, if any, in the solver matrix of the
         // layout (see JacobianSolverLayout and createSolverLayout()). If no layout can result (natural pairing disabled,
         // or a model pairing that guarantees the identity), the model matrix is filled directly instead, and the
         // equations keep its element indexes: no extra cost
-        EquationVariablePairing<V, E> pairing = equationSystem.getVariablePairing();
-        boolean direct = !naturalPairing || pairing != null && pairing.isIdentity(equationSystem.getIndex());
+        boolean direct = !recordsEntries();
         JacobianEntries newEntries;
         modelElementIndexes = null;
         layout = null;
@@ -491,30 +481,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         // the record of the insertions, to compare the structure with the reference one
         MatrixStructure newStructure = new MatrixStructure(rowCount, columnCount, estimatedNonZeroValueCount, !direct);
 
-        SingleEquation<V, E> eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
-        EquationArray<V, E> eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
-        int index = 0; // index is either the column number of SingleEquation, either the first column of EquationArray
-        while (eq != null || eqArray != null) {
-            while (eq != null && index == eq.getColumn()) { // Compute derivatives of all SingleEquations until next EquationArray
-                final int column = index;
-                eq.derWithActivity((variable, value, hasActiveTerm, matrixElementIndex) -> {
-                    int row = variable.getRow();
-                    return newStructure.add(row, column, direct
-                            ? matrix.addAndGetIndex(row, column, value)
-                            : newEntries.add(row, column, value, hasActiveTerm));
-                });
-                index++;
-                eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
-            }
-            while (eqArray != null && index == eqArray.getFirstColumn()) { // Compute derivatives of next EquationArrays
-                eqArray.derWithActivity((column, row, value, hasActiveTerm, matrixElementIndex) ->
-                        newStructure.add(row, column, direct
-                                ? matrix.addAndGetIndex(row, column, value)
-                                : newEntries.add(row, column, value, hasActiveTerm)));
-                index += eqArray.getLength();
-                eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
-            }
-        }
+        forEachEntryInColumnOrder((row, column, value, hasActiveTerm) -> newStructure.add(row, column, direct
+                ? matrix.addAndGetIndex(row, column, value)
+                : newEntries.add(row, column, value, hasActiveTerm)));
         structure = newStructure;
         entries = newEntries;
         if (newEntries != null) {
@@ -522,6 +491,58 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         }
 
         LOGGER.debug(PERFORMANCE_MARKER, "Jacobian matrix built in {} us", stopwatch.elapsed(TimeUnit.MICROSECONDS));
+    }
+
+    /**
+     * @return true if {@link #initDer()} records the derivatives as entries (natural pairing, unless the model pairing
+     * guarantees the identity), false if it fills the model matrix directly
+     */
+    private boolean recordsEntries() {
+        EquationVariablePairing<V, E> pairing = equationSystem.getVariablePairing();
+        return naturalPairing && (pairing == null || !pairing.isIdentity(equationSystem.getIndex()));
+    }
+
+    /**
+     * Handler of a derivative emitted in column order, returning the matrix element index its equation keeps.
+     */
+    @FunctionalInterface
+    private interface EntryHandler {
+        int onEntry(int row, int column, double value, boolean hasActiveTerm);
+    }
+
+    /**
+     * Emits the derivatives of the equations to solve in column order, the order in which entries are numbered.
+     */
+    private void forEachEntryInColumnOrder(EntryHandler handler) {
+        // When initializing the matrix, it must be filled in the column order (in case of SparseMatrix)
+        //
+        // SingleEquations are sorted by their column number
+        // EquationArrays are sorted by their first column number (and all following column numbers are contiguous for a defined length)
+        //
+        // Example of EquationSystemIndex organization (e.g. in Fast Decoupled) with each index (corresponding to unique column number) :
+        //   0    |   1    | ... | 12 | 13 | ... | 31 | 32 | 33 | ... | 51 |   52   |   53   | ... | 64 | ... | 83 | 84 | ... | 101 |  <-- index
+        // Single | Single | ... |        Array       |        Array       | Single | Single | ... |     Array     |      Array     |
+
+        Iterator<SingleEquation<V, E>> itSortedSingleEquation = equationSystem.getIndex().getSortedSingleEquationsToSolve().iterator();
+        Iterator<EquationArray<V, E>> itSortedEquationArray = equationSystem.getIndex().getSortedEquationArraysToSolve().iterator();
+        SingleEquation<V, E> eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
+        EquationArray<V, E> eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
+        int index = 0; // index is either the column number of SingleEquation, either the first column of EquationArray
+        while (eq != null || eqArray != null) {
+            while (eq != null && index == eq.getColumn()) { // Compute derivatives of all SingleEquations until next EquationArray
+                final int column = index;
+                eq.derWithActivity((variable, value, hasActiveTerm, matrixElementIndex) ->
+                        handler.onEntry(variable.getRow(), column, value, hasActiveTerm));
+                index++;
+                eq = itSortedSingleEquation.hasNext() ? itSortedSingleEquation.next() : null;
+            }
+            while (eqArray != null && index == eqArray.getFirstColumn()) { // Compute derivatives of next EquationArrays
+                eqArray.derWithActivity((column, row, value, hasActiveTerm, matrixElementIndex) ->
+                        handler.onEntry(row, column, value, hasActiveTerm));
+                index += eqArray.getLength();
+                eqArray = itSortedEquationArray.hasNext() ? itSortedEquationArray.next() : null;
+            }
+        }
     }
 
     private static int estimateNonZeroValueCount(int rowCount) {
@@ -548,6 +569,22 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     }
 
     /**
+     * Records the entries of the current structure again, with their current values, after a restore of the
+     * reference structure that did not record them (see {@link #restoreReferenceStructure()}): the entries recorded by
+     * the structure, whose numbers the equations keep.
+     */
+    private JacobianEntries recordEntries() {
+        TIntArrayList rows = structure.rows;
+        TIntArrayList columns = structure.columns;
+        JacobianEntries recorded = new JacobianEntries(structure.columnCount, rows.size());
+        for (int entry = 0; entry < rows.size(); entry++) {
+            recorded.add(rows.getQuick(entry), columns.getQuick(entry), 0, true); // activity only used by the pairing
+        }
+        forEachDerivative(recorded::setValue);
+        return recorded;
+    }
+
+    /**
      * Build the model matrix from the recorded entries (in column order, as required to fill a SparseMatrix).
      */
     private void buildModelMatrix(JacobianEntries entries) {
@@ -571,9 +608,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     private void updateEntry(int entry, double value) {
         if (matrix != null) {
             matrix.addAtIndex(modelElementIndexes != null ? modelElementIndexes[entry] : entry, value);
-        } else {
+        } else if (entries != null) {
             entries.setValue(entry, value);
-        }
+        } // else a restored reference structure: the values are only kept by the solver matrix (see getMatrix())
         if (layout != null) {
             layout.addValue(entry, value);
         }
@@ -626,12 +663,13 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         NEW_MATRIX, // a new matrix, decomposed at the next solve
         REFERENCE_MATRIX, // the reference matrix (identical structure), whose values have to be refilled and re-factorized
         MAPPED_REFERENCE_MATRIX, // the reference matrix, filled with the mapped structure, whose values have to be re-factorized
+        RESTORED_REFERENCE_MATRIX, // the reference matrix (identical structure), filled while checked, whose values have to be re-factorized
     }
 
     /**
      * @param recordedEntries the entries just recorded for a structure identical to the reference one, which have its
      *                        current values (kept if the model matrix of the reference structure has to be built on
-     *                        demand), or null for a mapped structure
+     *                        demand), or null for a mapped or restored structure
      */
     private void useReferenceAsCurrent(JacobianEntries recordedEntries) {
         matrix = referenceMatrix;
@@ -683,6 +721,12 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 return MatrixInit.MAPPED_REFERENCE_MATRIX;
             }
             LOGGER.debug("Jacobian matrix structure not mapped onto the reference one: {}", layoutMismatch);
+            if (layoutMismatch == LayoutMismatch.SAME_ITEMS_AS_PAIRED_REFERENCE && restoreReferenceStructure()) {
+                unmappedStructureKeys = null;
+                useReferenceAsCurrent(null);
+                useLuMatrix();
+                return MatrixInit.RESTORED_REFERENCE_MATRIX;
+            }
         }
 
         structure = null; // left null by subclasses building their own matrix: no reuse for them
@@ -709,7 +753,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
         boolean sameAsReference = structure.isSameAs(referenceStructure);
         if (sameAsReference && entries != null) {
             // the pairing of the same entries may differ (terms activity, model pairing depending on values): computed
-            // again, the solver layout of the reference structure being reused only if it is the one of the pairing
+            // again, the solver layout of the reference structure being reused only if it is the one of the pairing.
+            // Not reached by a preserved structure identical to the reference one, unless it becomes the reference
+            // one: restoreReferenceStructure() restores it, keeping the pairing
             layout = JacobianSolverLayout.create(equationSystem, entries, matrixFactory, referenceSolverLayout);
             sameAsReference = layout == referenceSolverLayout;
             if (!sameAsReference && layout == null) {
@@ -733,6 +779,54 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             currentIsReference = true;
         }
         return MatrixInit.NEW_MATRIX;
+    }
+
+    /**
+     * Restores the reference structure when the current structure has the same equations and variables as a
+     * reference structure with a solver layout (typically the base state of a security analysis restored after a
+     * contingency that lost buses, the next contingency possibly already applied): checks in a single pass over the
+     * derivatives that the current structure is identical to the reference one, the same entries (rows and columns) in
+     * the same order, and fills the matrices of the reference structure with their values, the equations caching the
+     * entry numbers (the element indexes recorded by the reference structure, entries being numbered in emission order).
+     * <p>
+     * The pairing and solver layout of the reference structure are kept whatever the activity of the terms (a branch
+     * outage deactivates terms but keeps their entries), as they are when the values and zeros change without a
+     * structure change, and as the pairs of a mapped structure are: the structure restored, its pairing and so its
+     * solutions do not depend on the structures that preceded it. A pair whose entry is zero (its terms deactivated) is
+     * then handled by the LU decomposition, as after a change of values and zeros. Neither entries nor a model matrix
+     * are built (the latter is built on demand by {@link #getMatrix()}), and the values are not evaluated again.
+     *
+     * @return true if the current structure is identical to the reference one, false otherwise: the matrices of the
+     * reference structure are then left partially filled, which is harmless as every reuse of them refills them first
+     */
+    private boolean restoreReferenceStructure() {
+        MatrixStructure s = referenceStructure;
+        EquationSystemIndex<V, E> index = equationSystem.getIndex();
+        // the structure built by initDer() would have recorded entries, as the reference one
+        if (!s.entryIndexes || !recordsEntries() || s.rowCount != index.getRowCount() || s.columnCount != index.getColumnCount()) {
+            return false;
+        }
+        Matrix solverMatrix = referenceSolverLayout.getSolverMatrix();
+        solverMatrix.reset();
+        if (referenceMatrix != null) {
+            referenceMatrix.reset();
+        }
+        int entryCount = s.rows.size();
+        int[] next = {0};
+        boolean[] identical = {true};
+        forEachEntryInColumnOrder((row, column, value, hasActiveTerm) -> {
+            int entry = next[0]++;
+            if (entry < entryCount && s.rows.getQuick(entry) == row && s.columns.getQuick(entry) == column) {
+                if (referenceMatrix != null) {
+                    referenceMatrix.addAtIndex(referenceModelElementIndexes[entry], value);
+                }
+                referenceSolverLayout.addValue(entry, value);
+            } else {
+                identical[0] = false;
+            }
+            return entry;
+        });
+        return identical[0] && next[0] == entryCount;
     }
 
     private static long equationKey(Enum<?> type, int elementNum, boolean inArray) {
@@ -1407,7 +1501,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                     MatrixInit matrixInit = initMatrix();
                     if (matrixInit == MatrixInit.REFERENCE_MATRIX) {
                         updateValues(false);
-                    } else if (matrixInit == MatrixInit.MAPPED_REFERENCE_MATRIX) {
+                    } else if (matrixInit == MatrixInit.MAPPED_REFERENCE_MATRIX || matrixInit == MatrixInit.RESTORED_REFERENCE_MATRIX) {
                         updateLu(false);
                     }
                     break;
@@ -1445,7 +1539,7 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
             return getLuMatrix();
         }
         if (matrix == null) {
-            buildModelMatrix(entries);
+            buildModelMatrix(entries != null ? entries : recordEntries());
         }
         return matrix;
     }

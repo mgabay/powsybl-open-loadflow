@@ -22,8 +22,10 @@ import com.powsybl.loadflow.LoadFlowResult;
 import com.powsybl.math.matrix.DenseMatrixFactory;
 import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.openloadflow.graph.EvenShiloachGraphDecrementalConnectivityFactory;
+import com.powsybl.openloadflow.network.SlackBusSelectionMode;
 import com.powsybl.openloadflow.sa.OpenSecurityAnalysisProvider;
 import com.powsybl.openloadflow.sensi.OpenSensitivityAnalysisProvider;
+import com.powsybl.openloadflow.util.lu.BlockLuMatrix;
 import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import com.powsybl.security.SecurityAnalysisParameters;
 import com.powsybl.security.SecurityAnalysisResult;
@@ -39,7 +41,10 @@ import com.powsybl.sensitivity.SensitivityAnalysisRunParameters;
 import com.powsybl.sensitivity.SensitivityFactor;
 import com.powsybl.sensitivity.SensitivityFunctionType;
 import com.powsybl.sensitivity.SensitivityValue;
+import com.powsybl.sensitivity.SensitivityVariableSet;
 import com.powsybl.sensitivity.SensitivityVariableType;
+import com.powsybl.sensitivity.WeightedSensitivityVariable;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -50,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -59,7 +65,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Whole analyses with the block LU solver injected through {@link BlockLuMatrixFactory}, against the dense LU
  * decomposition (partial pivoting, the reference of the Open Load Flow tests): load flows (AC and DC), security
  * analyses (every N-1, bus losses included, with and without Jacobian structure preservation) and sensitivity analyses
- * (AC and DC, with contingencies) on IEEE networks.
+ * (AC and DC, with contingencies) on IEEE networks, and the IEEE 14 bus 4 loss accuracy case.
  * <p>
  * Both solvers are backward stable on these well-conditioned systems, so Newton-Raphson follows the same path: same
  * iteration counts and statuses, and states and values equal up to round-off. The tolerances are 20 to 100 times
@@ -158,10 +164,9 @@ class BlockLuMatrixFactoryAnalysesTest {
         for (Branch<?> branch : network.getBranches()) {
             contingencies.add(Contingency.branch(branch.getId()));
         }
-        // loss of bus 4 of IEEE 14 (all its branches), the case of the structure preservation accuracy issue of KLU
+        // the case of the structure preservation accuracy issue of KLU (see testBus4LossSensitivityWithStructurePreservation)
         if (network.getBranch("L2-4-1") != null) {
-            contingencies.add(Contingency.builder("Bus4Loss").addBranch("L2-4-1").addBranch("L3-4-1").addBranch("L4-5-1")
-                    .addBranch("T4-7-1").addBranch("T4-9-1").build());
+            contingencies.add(bus4Loss());
         }
         Set<String> branchIds = new HashSet<>();
         network.getBranches().forEach(b -> branchIds.add(b.getId()));
@@ -275,5 +280,92 @@ class BlockLuMatrixFactoryAnalysesTest {
             assertEquals(e.getValue(), a.getValue(), SENSITIVITY_TOLERANCE, "factor " + e.getFactorIndex() + " contingency " + e.getContingencyIndex());
             assertEquals(e.getFunctionReference(), a.getFunctionReference(), FLOW_TOLERANCE);
         }
+    }
+
+    /**
+     * Loss of bus 4 of IEEE 14 (all its branches).
+     */
+    private static Contingency bus4Loss() {
+        return Contingency.builder("Bus4Loss").addBranch("L2-4-1").addBranch("L3-4-1").addBranch("L4-5-1")
+                .addBranch("T4-7-1").addBranch("T4-9-1").build();
+    }
+
+    // ---- accuracy with structure preservation
+
+    private static SensitivityAnalysisResult runBus4LossSensitivityAnalysis(MatrixFactory matrixFactory, boolean preserveStructure) {
+        Network network = IeeeCdfNetworkFactory.create14();
+        List<SensitivityFactor> factors = new ArrayList<>();
+        for (Generator generator : network.getGenerators()) {
+            for (Branch<?> branch : network.getBranches()) {
+                factors.add(new SensitivityFactor(SensitivityFunctionType.BRANCH_ACTIVE_POWER_1, branch.getId(), SensitivityVariableType.INJECTION_ACTIVE_POWER,
+                        generator.getId(), false, ContingencyContext.all()));
+                factors.add(new SensitivityFactor(SensitivityFunctionType.BRANCH_CURRENT_1, branch.getId(), SensitivityVariableType.INJECTION_ACTIVE_POWER,
+                        generator.getId(), false, ContingencyContext.all()));
+                factors.add(new SensitivityFactor(SensitivityFunctionType.BRANCH_REACTIVE_POWER_1, branch.getId(), SensitivityVariableType.BUS_TARGET_VOLTAGE,
+                        generator.getId(), false, ContingencyContext.all()));
+            }
+            for (Bus bus : network.getBusBreakerView().getBuses()) {
+                factors.add(new SensitivityFactor(SensitivityFunctionType.BUS_VOLTAGE, bus.getId(), SensitivityVariableType.BUS_TARGET_VOLTAGE,
+                        generator.getId(), false, ContingencyContext.all()));
+            }
+        }
+        for (Branch<?> branch : network.getBranches()) {
+            factors.add(new SensitivityFactor(SensitivityFunctionType.BRANCH_ACTIVE_POWER_1, branch.getId(), SensitivityVariableType.INJECTION_ACTIVE_POWER,
+                    "glsk", true, ContingencyContext.all()));
+        }
+        SensitivityVariableSet glsk = new SensitivityVariableSet("glsk", List.of(new WeightedSensitivityVariable("B1-G", 0.5),
+                new WeightedSensitivityVariable("B2-G", 0.3), new WeightedSensitivityVariable("B8-G", 0.2)));
+        SensitivityAnalysisParameters parameters = new SensitivityAnalysisParameters();
+        parameters.getLoadFlowParameters().setReadSlackBus(false);
+        OpenLoadFlowParameters.create(parameters.getLoadFlowParameters())
+                .setSlackBusSelectionMode(SlackBusSelectionMode.NAME)
+                .setSlackBusId("VL1")
+                .setPreserveJacobianStructure(preserveStructure);
+        SensitivityAnalysisRunParameters runParameters = new SensitivityAnalysisRunParameters()
+                .setParameters(parameters)
+                .setContingencies(List.of(bus4Loss()))
+                .setVariableSets(List.of(glsk))
+                .setComputationManager(LocalComputationManager.getDefault());
+        return new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory)).run(network, factors, runParameters);
+    }
+
+    /**
+     * Requirement R44.2 of the solver: the IEEE 14 sensitivity analysis after the loss of bus 4, with Jacobian structure
+     * preservation, where KLU refactorizations reusing their pivots lost accuracy (largest error 4.7e-6 with the
+     * released native library, on matrices of condition number about 2e2; 2.5e-13 with the refactorization guard).
+     * The contingency is solved with the decomposition of the base case structure, updated with the identity rows of
+     * the lost bus. Reference: the dense LU without structure preservation.
+     */
+    @Test
+    void testBus4LossSensitivityWithStructurePreservation() {
+        SensitivityAnalysisResult expected = runBus4LossSensitivityAnalysis(new DenseMatrixFactory(), false);
+        AtomicInteger createdMatrices = new AtomicInteger();
+        BlockLuMatrixFactory countingFactory = new BlockLuMatrixFactory() {
+            @Override
+            public BlockLuMatrix create(int rowCount, int columnCount, int estimatedValueCount) {
+                createdMatrices.incrementAndGet();
+                return super.create(rowCount, columnCount, estimatedValueCount);
+            }
+        };
+        SensitivityAnalysisResult actual = runBus4LossSensitivityAnalysis(countingFactory, true);
+        // the contingency is solved with the matrix and decomposition of the base case structure
+        assertEquals(1, createdMatrices.get());
+        assertEquals(expected.getValues().size(), actual.getValues().size());
+        double maxDifference = 0;
+        int contingencyValues = 0;
+        for (int k = 0; k < expected.getValues().size(); k++) {
+            SensitivityValue e = expected.getValues().get(k);
+            SensitivityValue a = actual.getValues().get(k);
+            assertEquals(e.getFactorIndex(), a.getFactorIndex());
+            assertEquals(e.getContingencyIndex(), a.getContingencyIndex());
+            contingencyValues += e.getContingencyIndex() == 0 ? 1 : 0;
+            if (Double.isNaN(e.getValue())) {
+                assertTrue(Double.isNaN(a.getValue()), "factor " + e.getFactorIndex());
+            } else {
+                maxDifference = Math.max(maxDifference, Math.abs(e.getValue() - a.getValue()));
+            }
+        }
+        assertTrue(contingencyValues > 0);
+        assertEquals(0, maxDifference, 1e-12);
     }
 }

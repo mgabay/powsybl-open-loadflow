@@ -79,6 +79,15 @@ public final class LuFactorization implements AutoCloseable {
     private static final double EPS = 0x1.0p-53;
 
     /**
+     * Refinement is also armed when the product of the two growth indicators, {@code maxScaledL / reciprocalPivotGrowth}
+     * (about the ratio of {@code |L| |U|} to {@code |A|}, which bounds the backward error of the solves), exceeds this
+     * value, although each is within its own threshold: a 6x6 matrix with {@code maxL} 365 and {@code rgrowth} 0.0158
+     * (product 2.3e4) had unrefined backward errors of 5.5e-11 (adversarial review of phase 1). On the 477 dumped RTE
+     * solves, this arms one more solve (19 instead of 18).
+     */
+    static final double COMBINED_GROWTH_THRESHOLD = 1e4;
+
+    /**
      * Factor between the rounding noise of the capacitance of the perturbation correction ({@code eps} times the growth
      * of the factors) and the smallest capacitance pivot accepted (see {@link LowRankCorrection#prepare}); a smaller
      * pivot is a singular verdict, which the fallback then decides (decision D57).
@@ -334,9 +343,10 @@ public final class LuFactorization implements AutoCloseable {
         // whatever arms refinement also runs the singularity check: besides tiny or perturbed pivots, a large growth
         // can turn an exactly zero pivot into rounding noise above the pivot thresholds (eps x growth: around 1e-9 to
         // 1e-6 with growths of 1e7 to 1e12), which only the condition estimate tells from a regular pivot
+        double rgrowth = factors.reciprocalPivotGrowth();
         refinementArmed = overflow || factors.perturbed > 0 || factors.minPivot < options.singularPivotThreshold()
-                || factors.maxL > options.maxLThreshold()
-                || factors.reciprocalPivotGrowth() < options.rgrowthThreshold();
+                || factors.maxL > options.maxLThreshold() || rgrowth < options.rgrowthThreshold()
+                || factors.maxL / rgrowth > COMBINED_GROWTH_THRESHOLD;
         boolean check = refinementArmed;
         if (refinementArmed || options.accuracyPolicy() == LuOptions.AccuracyPolicy.STRICT) {
             // refinement computes residuals with the values of this factorization, whatever the caller does later

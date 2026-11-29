@@ -579,4 +579,40 @@ class AccuracyControlTest {
         }
         return inv;
     }
+
+    private static final double[][] COMBINED_GROWTH = {
+        {0.010998695628076684, 2.7229260317233757, 0, 0, 0, -8.652533881409756},
+        {0.3220707367004543, -0.026240350845518123, -1.82123517092141, 0, 0, 2.574233201165493},
+        {0, 0.29174187329557905, -0.006550331432008973, 0, -3.2710622993830594, 1.888448672244259},
+        {1.0125691879895857, 0, 0, 9.400290990269906E-4, 0, 0},
+        {0.4141364764655867, 0, 0, 0, -0.1066551606403234, 0},
+        {5.393947535737297, 0, 0, -1.3717165123922406, 0, -0.7633545762684127},
+    };
+
+    private static final double[] COMBINED_GROWTH_RHS = {0.5936119686180236, -1.221548660631368, 0.0679041913357092, -3.9681767964694075E-6,
+        -1.955979570551149E-6, -0.0020636729385573975};
+
+    /**
+     * Growth indicators each within their thresholds (max |L| 365, reciprocal pivot growth 0.0158) but together large
+     * (ratio 2.3e4), and a solution spanning 6 decades: unrefined, the backward error was 5.5e-11 (found by the
+     * adversarial review of phase 1). The ratio arms refinement, which meets R41.
+     */
+    @Test
+    void combinedGrowthArmsRefinement() {
+        int n = COMBINED_GROWTH.length;
+        int[] identity = new int[n];
+        for (int j = 0; j < n; j++) {
+            identity[j] = j;
+        }
+        CscMatrix m = LuFactorizationTest.matrix(COMBINED_GROWTH);
+        LuAnalysis analysis = LuAnalysis.analyze(m.pattern(), BlockStructure.of(identity, identity), LuOptions.DEFAULT);
+        try (LuFactorization f = analysis.newFactorization()) {
+            f.factorize(analysis.entryMap(), m.values());
+            double[] x = COMBINED_GROWTH_RHS.clone();
+            f.solve(x);
+            double berr = Accuracy.backwardError(COMBINED_GROWTH, x, COMBINED_GROWTH_RHS, false);
+            assertTrue(f.report().refinementArmed());
+            assertTrue(berr <= 1e-12, "backward error " + berr);
+        }
+    }
 }

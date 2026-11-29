@@ -17,9 +17,9 @@
  *
  * <h2>Algorithm outline</h2>
  * <ol>
- *     <li><b>Input</b>: a square pattern in compressed sparse column form ({@link com.powsybl.openloadflow.lu.CscPattern}),
- *     where duplicates are summed, explicit zeros are kept and rows may be unsorted, and the values as a plain array
- *     in entry order ({@link com.powsybl.openloadflow.lu.CscMatrix}).</li>
+ *     <li><b>Input</b>: a square pattern in compressed sparse column form ({@link
+ *     com.powsybl.openloadflow.lu.CscPattern}), where duplicates are summed, explicit zeros are kept and rows may be
+ *     unsorted, and the values as a plain array in entry order ({@link com.powsybl.openloadflow.lu.CscMatrix}).</li>
  *     <li><b>Pairing and blocks</b>: each column is paired with a row (given by the caller, e.g. a bus active power
  *     balance with the bus voltage angle, otherwise computed structurally), and the paired items are grouped into
  *     small blocks (e.g. the 2x2 block of an AC bus). The factorization works on the paired, block-permuted matrix
@@ -48,13 +48,15 @@
  * {@code condcw} the componentwise condition number of the system. Target: {@code berr <= 1e-12} on every solve
  * returned, {@code <= 1e-13} on non-stressed matrices.
  * <ul>
- *     <li>The factorization computes, on the virtually scaled matrix, the smallest pivot, the largest entry of
- *     {@code L} and the reciprocal pivot growth. Refinement is armed when an entry of {@code L} exceeds 1e3, the
- *     growth indicator is below 1e-2 or a pivot was perturbed. These thresholds come from 480 real Open Load Flow
- *     solves (RTE 1888 and 6515: load flows, security and sensitivity analyses, stressed and diverging Newton
- *     iterates), where static pivoting reached {@code berr <= 6.3e-12} unrefined and {@code <= 3.5e-16} after one
- *     refinement step: they arm refinement on 3.3% of the solves, including all those whose unrefined backward error
- *     exceeds 1e-13; unarmed solves had {@code berr <= 2.7e-14}.</li>
+ *     <li>The factorization computes, on the virtually scaled matrix, the smallest pivot, the largest entry of {@code L}
+ *     and the reciprocal pivot growth. Refinement is armed when an entry of {@code L} exceeds 1e3, the growth indicator
+ *     is below 1e-2, their ratio {@code maxL / rgrowth} exceeds 1e4 (each within its threshold, together large: an
+ *     unrefined backward error of 5.5e-11 was found on a synthetic 6x6 matrix) or a pivot was perturbed. These
+ *     thresholds come from 480 real Open Load Flow solves (RTE 1888 and 6515: load flows, security and sensitivity
+ *     analyses, stressed and diverging Newton iterates), where static pivoting reached {@code berr <= 6.3e-12} unrefined
+ *     and {@code <= 3.5e-16} after one refinement step: they arm refinement on 4.0% of the solves (19 of the 477 with a
+ *     right-hand side), including all those whose unrefined backward error exceeds 1e-13; unarmed solves had {@code berr
+ *     <= 2.7e-14}.</li>
  *     <li>Refinement uses the original (unscaled) matrix and a residual in double precision, and stops when the
  *     backward error reaches 4 machine epsilons, stops decreasing by a factor 2, or after 3 steps (10 when a pivot was
  *     perturbed).</li>
@@ -70,12 +72,13 @@
  *     growth indicators beyond their thresholds: an exactly zero pivot computed with a growth of 1e7 to 1e12 comes out
  *     as rounding noise around 1e-9 to 1e-6, above the pivot thresholds), the matrix is reported singular if the
  *     correction of the perturbations is singular, or if its 1-norm condition number, estimated (Hager-Higham) with
- *     exact solves on the 1-norm equilibrated matrix, exceeds 1e12. Real data arms refinement, hence runs the
- *     estimate, on about 4% of the factorizations. On synthetic power-flow matrices with a lost angle reference {@code theta_ref - (1 - delta) theta_k}, the
- *     estimate is above 1.6e16 for {@code delta = 0}, in [1.5e13, 1.6e14] for 1e-12 and below 1.4e10 for 1e-8, against
- *     15 to 800 for regular grids and at most 3.5e7 for random regular matrices with scale factors over 16 orders of
- *     magnitude. The backward error is never the criterion: singular systems are solved with tiny backward errors. A
- *     diverging Newton iterate that crosses both thresholds is reported singular instead of iterating further.</li>
+ *     exact solves on the 1-norm equilibrated matrix, exceeds 1e12. Real data arms refinement, hence runs the estimate,
+ *     on about 4% of the factorizations. On synthetic power-flow matrices with a lost angle reference {@code theta_ref
+ *     - (1 - delta) theta_k}, the estimate is above 1.6e16 for {@code delta = 0}, in [1.5e13, 1.6e14] for 1e-12 and
+ *     below 1.4e10 for 1e-8, against 15 to 800 for regular grids and at most 3.5e7 for random regular matrices with
+ *     scale factors over 16 orders of magnitude. The backward error is never the criterion: singular systems are solved
+ *     with tiny backward errors. A diverging Newton iterate that crosses both thresholds is reported singular instead
+ *     of iterating further.</li>
  *     <li>The static factorization does not decide alone when it is doubtful: a singular verdict with perturbed pivots
  *     (a static pairing with exact zeros on its pivots, e.g. a structure mapped onto a reference one, gives factors
  *     with a growth up to 1e8 and more, which made the correction or the estimate report regular matrices singular), a

@@ -254,6 +254,16 @@ public final class LuFactorization implements AutoCloseable {
 
     /**
      * Computes the numeric factorization of new values.
+     * <p>
+     * The power-of-2 scale factors of the previous factorization of the same entry map are reused (decision D18, P3:
+     * computing them costs about 40% of a refactorization), unless a pivot then looks tiny. They steer the pivot choice
+     * inside the 2x2 blocks and the indicators, so the factors and solutions of given values are bitwise those of the
+     * same sequence of factorizations since the last scaling, not of the values alone (a bounded, documented exception
+     * to a literal reading of requirement R17, decision 16): accuracy and singularity verdict do not depend on that history.
+     * The scaling restarts from the values of the reference at {@link #factorizeReference} and at
+     * {@link #restoreReference()}, from the current values at a new map, in a new factorization, after a failed
+     * factorization and when a pivot looks tiny with the reused factors, so that the results of an analysis (reference,
+     * then the Newton sequence of each contingency) do not depend on the analyses factorized before.
      *
      * @param map the entry map of the analysis, or of another pattern mapped by {@link LuAnalysis#mapEntries(CscPattern)}
      * @param values values of the caller pattern in entry order; read during the call (and copied if refinement or a
@@ -576,6 +586,9 @@ public final class LuFactorization implements AutoCloseable {
         checkOpen();
         int nnz = checkValues(map, values);
         referenceMap = null;
+        // fresh scale factors: the reference, hence the analysis built on it, does not depend on what this object
+        // factorized before (decision 16)
+        scaled = false;
         factorize(map, values);
         if (referenceValues == null || referenceValues.length < nnz) {
             referenceValues = new double[nnz];
@@ -873,6 +886,8 @@ public final class LuFactorization implements AutoCloseable {
             throw new IllegalStateException("No reference factorization");
         }
         if (!reference.isRestorable()) {
+            // fresh scale factors, as when the reference was factorized: the same factorization again
+            scaled = false;
             factorize(referenceMap, referenceValues);
             counters.restores++;
             return;

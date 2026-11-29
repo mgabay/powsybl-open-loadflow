@@ -37,6 +37,7 @@ class LuOptionsTest {
         assertEquals(32, o.panelWidth());
         assertFalse(o.supervariables());
         assertFalse(o.forceFallback());
+        assertEquals(0, o.partialChangeTolerance());
     }
 
     @Test
@@ -60,6 +61,7 @@ class LuOptionsTest {
                 .panelWidth(64)
                 .supervariables(true)
                 .forceFallback(true)
+                .partialChangeTolerance(1e-15)
                 .build();
         assertEquals(LuOptions.KernelSelection.SCALAR, o.kernel());
         assertEquals(0, o.maxPaddingFraction());
@@ -79,6 +81,7 @@ class LuOptionsTest {
         assertEquals(64, o.panelWidth());
         assertTrue(o.supervariables());
         assertTrue(o.forceFallback());
+        assertEquals(1e-15, o.partialChangeTolerance());
         assertEquals(o, o.toBuilder().build());
         assertEquals(LuOptions.DEFAULT, LuOptions.DEFAULT.toBuilder().build());
     }
@@ -99,6 +102,8 @@ class LuOptionsTest {
         assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().refinementMaxStepsPerturbed(-1).build());
         assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().panelWidth(0).build());
         assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().panelWidth(65).build());
+        assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().partialChangeTolerance(-1e-16).build());
+        assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().partialChangeTolerance(Double.NaN).build());
         assertThrows(NullPointerException.class, () -> LuOptions.builder().kernel(null).build());
         assertThrows(NullPointerException.class, () -> LuOptions.builder().accuracyPolicy(null).build());
     }

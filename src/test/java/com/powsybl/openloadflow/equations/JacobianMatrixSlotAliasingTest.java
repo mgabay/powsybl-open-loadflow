@@ -11,10 +11,12 @@ import com.powsybl.iidm.network.test.EurostagTutorialExample1Factory;
 import com.powsybl.math.matrix.DenseMatrix;
 import com.powsybl.math.matrix.DenseMatrixFactory;
 import com.powsybl.math.matrix.LUDecomposition;
+import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.math.matrix.MatrixFactory;
 import com.powsybl.math.matrix.SparseMatrixFactory;
 import com.powsybl.openloadflow.ac.equations.AcEquationType;
 import com.powsybl.openloadflow.ac.equations.AcVariableType;
+import com.powsybl.openloadflow.lu.LuCounters;
 import com.powsybl.openloadflow.network.FirstSlackBusSelector;
 import com.powsybl.openloadflow.network.LfNetwork;
 import com.powsybl.openloadflow.network.impl.Networks;
@@ -221,6 +223,91 @@ class JacobianMatrixSlotAliasingTest {
             assertSolves(j);
             assertEquals(1, matrixFactory.getAnalyses());
         }
+    }
+
+    /**
+     * Reference factorization (design decision D52), requested before any decomposition (the first factorization is
+     * the reference) then on a structure mapped with an equation in the slot of another. A change of values and zeros
+     * (a term deactivated) is factorized relative to the reference. A mapped structure whose entries are outside the
+     * matrix of the reference (the voltage target of bus 0 back, a reference matrix without its derivative with respect
+     * to v1 for the equation of bus 0, is a subset; the base structure captured first is not) gets a matrix of its own,
+     * factorized in full; one whose entries are in it (v2 lost) reuses it and is factorized relative to the reference.
+     */
+    @Test
+    void testReferenceFactorization() {
+        var q0 = createInactive(0, AcEquationType.BUS_TARGET_Q, v0, 3, v1);
+        CountingBlockLuMatrixFactory matrixFactory = new CountingBlockLuMatrixFactory();
+        try (var j = new TestJacobianMatrix(equationSystem, matrixFactory)) {
+            j.useCurrentStructureAsReference(); // nothing built yet: the first factorization is the reference
+            assertSolves(j);
+            assertEquals(1, matrixFactory.sumCounters(LuCounters::getReferenceFactorizations));
+
+            vTarget0.setActive(false);
+            q0.setActive(true); // a derivative outside the matrix of the reference: a matrix of its own
+            assertSolves(j);
+            assertEquals(0, partialRequests(matrixFactory));
+            vTarget0.setActive(true);
+            q0.setActive(false); // the reference structure again
+            assertSolves(j);
+            assertEquals(1, partialRequests(matrixFactory));
+
+            vTarget0.setActive(false);
+            q0.setActive(true);
+            assertSolves(j);
+            j.useCurrentStructureAsReference();
+            assertEquals(2, matrixFactory.sumCounters(LuCounters::getReferenceFactorizations));
+            assertEquals(1, partialRequests(matrixFactory));
+
+            q1v2.setActive(false); // values and zeros
+            assertSolves(j);
+            assertEquals(2, partialRequests(matrixFactory));
+            q1v2.setActive(true);
+            assertSolves(j);
+            assertEquals(3, partialRequests(matrixFactory));
+
+            q2.setActive(false);
+            q1v2.setActive(false); // v2 lost: entries in the matrix of the reference, with a unit pivot
+            assertSolves(j);
+            assertEquals(4, partialRequests(matrixFactory));
+
+            q2.setActive(true);
+            q1v2.setActive(true); // the structure of the reference again
+            assertSolves(j);
+            assertEquals(5, partialRequests(matrixFactory));
+            assertEquals(1, matrixFactory.getAnalyses());
+        }
+    }
+
+    /**
+     * The reference requested on singular values (the term of the reactive power balance of bus 2 deactivated: an empty
+     * column): no reference, the next solve reports the singular matrix; once the term is back, the factorizations are
+     * full ones (no reference to be relative to), until a reference is requested again.
+     */
+    @Test
+    void testFailedReferenceFactorization() {
+        var q2Term = q2.getTerms().getFirst();
+        CountingBlockLuMatrixFactory matrixFactory = new CountingBlockLuMatrixFactory();
+        try (var j = new TestJacobianMatrix(equationSystem, matrixFactory)) {
+            assertSolves(j);
+            q2Term.setActive(false);
+            j.useCurrentStructureAsReference();
+            assertEquals(0, matrixFactory.sumCounters(LuCounters::getReferenceFactorizations));
+            double[] b = new double[3];
+            assertThrows(MatrixException.class, () -> j.solveTransposed(b));
+            q2Term.setActive(true);
+            assertSolves(j);
+            assertEquals(0, partialRequests(matrixFactory));
+            j.useCurrentStructureAsReference();
+            assertEquals(1, matrixFactory.sumCounters(LuCounters::getReferenceFactorizations));
+        }
+    }
+
+    /**
+     * Factorizations relative to the reference, partial or done in full by the solver (on such a small matrix, the
+     * paths of any change carry most of the work).
+     */
+    private static long partialRequests(CountingBlockLuMatrixFactory matrixFactory) {
+        return matrixFactory.sumCounters(LuCounters::getPartialFactorizations) + matrixFactory.sumCounters(LuCounters::getPartialRequestedFullPerformed);
     }
 
     /**

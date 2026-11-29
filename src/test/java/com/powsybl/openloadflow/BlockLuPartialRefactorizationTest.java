@@ -1,0 +1,168 @@
+/*
+ * Copyright (c) 2026, Artelys (https://www.artelys.com)
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MPL-2.0
+ */
+package com.powsybl.openloadflow;
+
+import com.powsybl.computation.local.LocalComputationManager;
+import com.powsybl.contingency.Contingency;
+import com.powsybl.contingency.ContingencyContext;
+import com.powsybl.contingency.violations.LimitViolationFilter;
+import com.powsybl.ieeecdf.converter.IeeeCdfNetworkFactory;
+import com.powsybl.iidm.network.Branch;
+import com.powsybl.iidm.network.Generator;
+import com.powsybl.iidm.network.Network;
+import com.powsybl.loadflow.LoadFlowParameters;
+import com.powsybl.math.matrix.DenseMatrixFactory;
+import com.powsybl.math.matrix.MatrixFactory;
+import com.powsybl.openloadflow.graph.EvenShiloachGraphDecrementalConnectivityFactory;
+import com.powsybl.openloadflow.lu.LuCounters;
+import com.powsybl.openloadflow.sa.OpenSecurityAnalysisParameters;
+import com.powsybl.openloadflow.sa.OpenSecurityAnalysisProvider;
+import com.powsybl.openloadflow.sensi.OpenSensitivityAnalysisProvider;
+import com.powsybl.openloadflow.util.lu.CountingBlockLuMatrixFactory;
+import com.powsybl.security.SecurityAnalysisParameters;
+import com.powsybl.security.SecurityAnalysisResult;
+import com.powsybl.security.SecurityAnalysisRunParameters;
+import com.powsybl.security.monitor.StateMonitor;
+import com.powsybl.security.results.BusResult;
+import com.powsybl.security.results.PostContingencyResult;
+import com.powsybl.sensitivity.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Security and sensitivity analyses with the block LU solver and Jacobian structure preservation: the Jacobian of the
+ * base state is factorized as the reference of the analysis (design decision D52), and the first factorization of each
+ * contingency (branch outage: values and zeros changed, or a lost bus: structure mapped onto the reference one) is a
+ * partial factorization relative to it. Results of the dense LU; bitwise independent of the contingency order and of
+ * the thread count (requirement R17).
+ *
+ * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
+ */
+class BlockLuPartialRefactorizationTest {
+
+    /** Voltages in kV, angles in degrees: round-off of well-conditioned systems, as in BlockLuMatrixFactoryAnalysesTest. */
+    private static final double STATE_TOLERANCE = 1e-10;
+
+    /** Sensitivity values, absolute. */
+    private static final double SENSITIVITY_TOLERANCE = 1e-11;
+
+    private static LoadFlowParameters loadFlowParameters(boolean reactiveLimits) {
+        LoadFlowParameters parameters = new LoadFlowParameters()
+                .setUseReactiveLimits(reactiveLimits)
+                .setDistributedSlack(true);
+        OpenLoadFlowParameters.create(parameters).setPreserveJacobianStructure(true);
+        return parameters;
+    }
+
+    private static List<Contingency> contingencies(Network network) {
+        return network.getBranchStream().map(b -> Contingency.branch(b.getId())).toList();
+    }
+
+    private static SecurityAnalysisResult runSecurityAnalysis(Network network, List<Contingency> contingencies, MatrixFactory matrixFactory,
+                                                              boolean reactiveLimits, int threadCount) {
+        SecurityAnalysisParameters parameters = new SecurityAnalysisParameters().setLoadFlowParameters(loadFlowParameters(reactiveLimits));
+        parameters.addExtension(OpenSecurityAnalysisParameters.class, new OpenSecurityAnalysisParameters().setThreadCount(threadCount));
+        Set<String> voltageLevelIds = new HashSet<>();
+        network.getVoltageLevels().forEach(vl -> voltageLevelIds.add(vl.getId()));
+        SecurityAnalysisRunParameters runParameters = new SecurityAnalysisRunParameters()
+                .setFilter(new LimitViolationFilter())
+                .setComputationManager(LocalComputationManager.getDefault())
+                .setSecurityAnalysisParameters(parameters)
+                .setMonitors(List.of(new StateMonitor(ContingencyContext.all(), Set.of(), voltageLevelIds, Set.of())));
+        return new OpenSecurityAnalysisProvider(matrixFactory, new EvenShiloachGraphDecrementalConnectivityFactory<>())
+                .run(network, network.getVariantManager().getWorkingVariantId(), n -> contingencies, runParameters)
+                .join()
+                .getResult();
+    }
+
+    private static Map<String, BusResult> busResults(SecurityAnalysisResult result) {
+        Map<String, BusResult> buses = new HashMap<>();
+        result.getPostContingencyResults().forEach(r -> r.getNetworkResult().getBusResults()
+                .forEach(bus -> buses.put(r.getContingency().getId() + "/" + bus.getBusId(), bus)));
+        return buses;
+    }
+
+    /**
+     * Every N-1 of IEEE 118 (bus losses included), with or without reactive limits: one analysis and one reference
+     * factorization, a partial factorization per contingency starting from the base structure (at least 95%), the
+     * results of the dense LU, and bitwise the same results in reverse order and on 3 threads.
+     */
+    @ParameterizedTest(name = "reactiveLimits={0}")
+    @ValueSource(booleans = {false, true})
+    void testSecurityAnalysis(boolean reactiveLimits) {
+        Network network = IeeeCdfNetworkFactory.create118();
+        List<Contingency> contingencies = contingencies(network);
+        SecurityAnalysisResult expected = runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), contingencies, new DenseMatrixFactory(), reactiveLimits, 1);
+        CountingBlockLuMatrixFactory matrixFactory = new CountingBlockLuMatrixFactory();
+        SecurityAnalysisResult actual = runSecurityAnalysis(network, contingencies, matrixFactory, reactiveLimits, 1);
+        assertEquals(1, matrixFactory.getAnalyses());
+        assertEquals(1, matrixFactory.sumCounters(LuCounters::getReferenceFactorizations));
+        long partials = matrixFactory.sumCounters(LuCounters::getPartialFactorizations);
+        assertTrue(partials >= 0.95 * contingencies.size(), partials + " partial factorizations for " + contingencies.size() + " contingencies");
+
+        Map<String, BusResult> expectedBuses = busResults(expected);
+        Map<String, BusResult> actualBuses = busResults(actual);
+        assertEquals(expectedBuses.keySet(), actualBuses.keySet());
+        expectedBuses.forEach((key, bus) -> {
+            assertEquals(bus.getV(), actualBuses.get(key).getV(), STATE_TOLERANCE, key);
+            assertEquals(bus.getAngle(), actualBuses.get(key).getAngle(), STATE_TOLERANCE, key);
+        });
+        Map<String, PostContingencyResult> actualById = new HashMap<>();
+        actual.getPostContingencyResults().forEach(r -> actualById.put(r.getContingency().getId(), r));
+        expected.getPostContingencyResults().forEach(e -> assertEquals(e.getStatus(), actualById.get(e.getContingency().getId()).getStatus()));
+
+        List<Contingency> reversed = new ArrayList<>(contingencies);
+        Collections.reverse(reversed);
+        for (SecurityAnalysisResult other : List.of(runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), reversed, new CountingBlockLuMatrixFactory(), reactiveLimits, 1),
+                runSecurityAnalysis(IeeeCdfNetworkFactory.create118(), contingencies, new CountingBlockLuMatrixFactory(), reactiveLimits, 3))) {
+            Map<String, BusResult> otherBuses = busResults(other);
+            actualBuses.forEach((key, bus) -> {
+                assertEquals(bus.getV(), otherBuses.get(key).getV(), 0, key);
+                assertEquals(bus.getAngle(), otherBuses.get(key).getAngle(), 0, key);
+            });
+        }
+    }
+
+    private static SensitivityAnalysisResult runSensitivityAnalysis(Network network, MatrixFactory matrixFactory) {
+        List<SensitivityFactor> factors = new ArrayList<>();
+        for (Generator generator : network.getGeneratorStream().limit(10).toList()) {
+            for (Branch<?> branch : network.getBranches()) {
+                factors.add(new SensitivityFactor(SensitivityFunctionType.BRANCH_ACTIVE_POWER_1, branch.getId(), SensitivityVariableType.INJECTION_ACTIVE_POWER,
+                        generator.getId(), false, ContingencyContext.all()));
+            }
+        }
+        SensitivityAnalysisRunParameters runParameters = new SensitivityAnalysisRunParameters()
+                .setParameters(new SensitivityAnalysisParameters().setLoadFlowParameters(loadFlowParameters(false)))
+                .setContingencies(contingencies(network))
+                .setComputationManager(LocalComputationManager.getDefault());
+        return new SensitivityAnalysis.Runner(new OpenSensitivityAnalysisProvider(matrixFactory)).run(network, factors, runParameters);
+    }
+
+    /**
+     * AC sensitivity analysis with every N-1 of IEEE 118: partial factorizations, values of the dense LU.
+     */
+    @Test
+    void testSensitivityAnalysis() {
+        SensitivityAnalysisResult expected = runSensitivityAnalysis(IeeeCdfNetworkFactory.create118(), new DenseMatrixFactory());
+        CountingBlockLuMatrixFactory matrixFactory = new CountingBlockLuMatrixFactory();
+        SensitivityAnalysisResult actual = runSensitivityAnalysis(IeeeCdfNetworkFactory.create118(), matrixFactory);
+        assertEquals(1, matrixFactory.getAnalyses());
+        assertTrue(matrixFactory.sumCounters(LuCounters::getPartialFactorizations) > 0);
+        assertEquals(expected.getValues().size(), actual.getValues().size());
+        for (int k = 0; k < expected.getValues().size(); k++) {
+            SensitivityValue e = expected.getValues().get(k);
+            SensitivityValue a = actual.getValues().get(k);
+            assertEquals(e.getValue(), a.getValue(), SENSITIVITY_TOLERANCE, "factor " + e.getFactorIndex() + " contingency " + e.getContingencyIndex());
+        }
+    }
+}

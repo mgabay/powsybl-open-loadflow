@@ -26,11 +26,24 @@ public class BlockLuMatrixFactory implements MatrixFactory {
     private final LuOptions options;
 
     /**
+     * Relative tolerance of the change detection of partial factorizations ({@link LuOptions#partialChangeTolerance()}):
+     * 2^-48, 16 to 32 ulps of the larger value. The Jacobian of each contingency of a security or sensitivity analysis starts from the base state
+     * restored from the network, whose voltage magnitudes went through a per-unit to kV conversion and back: they
+     * differ from those of the base state factorized as the reference by an ulp, and so do the derivatives of their
+     * buses, by a few ulps. Compared bit for bit, every voltage controlled bus would count as changed and the
+     * factorization would rarely be partial. The factorized matrix then differs from the given one by at most 2^-48
+     * relatively, componentwise, which adds about as much to the backward error of the solves (3.6e-15, against a
+     * target of 1e-13; measured on the real Jacobian dumps: at most 3.4e-15).
+     */
+    public static final double PARTIAL_CHANGE_TOLERANCE = 0x1.0p-48;
+
+    /**
      * Creates a factory with the default solver options, plus the grouping of paired columns into 2x2 blocks
-     * ({@link LuOptions#supervariables()}), since the adapter does not get the blocks of the matrix.
+     * ({@link LuOptions#supervariables()}), since the generic path of the adapter does not get the blocks of the
+     * matrix, and the change tolerance of partial factorizations {@link #PARTIAL_CHANGE_TOLERANCE}.
      */
     public BlockLuMatrixFactory() {
-        this(LuOptions.builder().supervariables(true).build());
+        this(LuOptions.builder().supervariables(true).partialChangeTolerance(PARTIAL_CHANGE_TOLERANCE).build());
     }
 
     /**

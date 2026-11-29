@@ -11,7 +11,11 @@ import com.powsybl.math.matrix.DenseMatrix;
 import com.powsybl.math.matrix.LUDecomposition;
 import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.openloadflow.lu.BlockStructure;
+import com.powsybl.openloadflow.lu.FactorizationReport;
+import com.powsybl.openloadflow.lu.LuFactorization;
 import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -172,6 +176,154 @@ class BlockLuMatrixFromArraysTest {
             lu.solve(b);
             assertArrayEquals(new double[] {2, 1}, b, 1e-15);
         }
+    }
+
+    /**
+     * Tridiagonal matrix of order n, each unknown its own block, diagonal dominant: 4 on the diagonal, -1 around it.
+     */
+    private static BlockLuMatrix tridiagonal(int n) {
+        int[] columnStart = new int[n + 1];
+        int[] rows = new int[3 * n];
+        double[] values = new double[3 * n];
+        int count = 0;
+        for (int j = 0; j < n; j++) {
+            columnStart[j] = count;
+            for (int i = Math.max(0, j - 1); i <= Math.min(n - 1, j + 1); i++) {
+                rows[count] = i;
+                values[count++] = i == j ? 4 : -1;
+            }
+        }
+        columnStart[n] = count;
+        int[] identity = new int[n];
+        Arrays.setAll(identity, k -> k);
+        return new BlockLuMatrixFactory().create(columnStart, rows, values, BlockStructure.of(identity, identity));
+    }
+
+    private static void assertSolvesAsDense(BlockLuMatrix matrix, LUDecomposition lu) {
+        int n = matrix.getRowCount();
+        try (LUDecomposition reference = matrix.toDense().decomposeLU()) {
+            double[] expected = new double[n];
+            Arrays.setAll(expected, i -> 1 + i % 3);
+            double[] actual = expected.clone();
+            reference.solve(expected);
+            lu.solve(actual);
+            assertArrayEquals(expected, actual, 1e-15);
+        }
+    }
+
+    /**
+     * After {@link StructuredLuDecomposition#factorizeReference()}, {@code update(false)} of the same matrix is a
+     * partial factorization relative to the reference (for a change whose elimination tree paths are short), and
+     * {@code update(true)} a full one; another matrix has no reference.
+     */
+    @Test
+    void testReferenceAndPartialUpdates() {
+        int n = 12;
+        BlockLuMatrix matrix = tridiagonal(n);
+        try (LUDecomposition lu = matrix.decomposeLU()) {
+            StructuredLuDecomposition structured = (StructuredLuDecomposition) lu;
+            LuFactorization factorization = ((BlockLuDecomposition) lu).getFactorization();
+            lu.update(false); // no reference yet: full, not a failed partial attempt
+            assertEquals(0, structured.getCounters().getPartialRequestedFullPerformed());
+            structured.factorizeReference();
+            assertEquals(1, structured.getCounters().getReferenceFactorizations());
+            int partials = 0;
+            for (int k = 0; k < n; k++) {
+                // diagonal entry of column k: the second entry of the column (the first for column 0), columns starting at 3k - 1
+                int diagonal = k == 0 ? 0 : 3 * k;
+                matrix.setAtIndex(diagonal, 5);
+                lu.update(false);
+                FactorizationReport.Kind kind = factorization.report().kind();
+                assertTrue(kind == FactorizationReport.Kind.PARTIAL || kind == FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, kind.name());
+                if (kind == FactorizationReport.Kind.PARTIAL) {
+                    partials++;
+                }
+                assertSolvesAsDense(matrix, lu);
+                lu.update(true);
+                assertEquals(FactorizationReport.Kind.FULL, factorization.report().kind());
+                assertSolvesAsDense(matrix, lu);
+                matrix.setAtIndex(diagonal, 4);
+            }
+            assertTrue(partials > 0);
+            assertEquals(partials, structured.getCounters().getPartialFactorizations());
+            // back to the reference values: a partial factorization without any change
+            lu.update(false);
+            assertEquals(FactorizationReport.Kind.PARTIAL, factorization.report().kind());
+            assertSolvesAsDense(matrix, lu);
+
+            // another matrix of the same pattern: no reference for it, full; the reference matrix keeps its reference
+            BlockLuMatrix other = tridiagonal(n);
+            long partialRequestedFullPerformed = structured.getCounters().getPartialRequestedFullPerformed();
+            assertTrue(structured.useMatrix(other));
+            lu.update(false);
+            assertEquals(FactorizationReport.Kind.FULL, factorization.report().kind());
+            assertEquals(partialRequestedFullPerformed, structured.getCounters().getPartialRequestedFullPerformed());
+            assertTrue(structured.useMatrix(matrix));
+            lu.update(false);
+            assertEquals(FactorizationReport.Kind.PARTIAL, factorization.report().kind());
+            assertSolvesAsDense(matrix, lu);
+        }
+    }
+
+    /**
+     * A failed reference factorization (non-finite value) leaves no reference: later factorizations are full; a matrix
+     * with added entries or a closed decomposition cannot be factorized as the reference.
+     */
+    @Test
+    void testFailedReferenceFactorization() {
+        int n = 12;
+        BlockLuMatrix matrix = tridiagonal(n);
+        try (LUDecomposition lu = matrix.decomposeLU()) {
+            StructuredLuDecomposition structured = (StructuredLuDecomposition) lu;
+            matrix.setAtIndex(3, Double.NaN);
+            assertThrows(MatrixException.class, structured::factorizeReference);
+            assertEquals(0, structured.getCounters().getReferenceFactorizations());
+            matrix.setAtIndex(3, 4);
+            lu.update(false); // no reference: full, not a failed partial attempt
+            assertEquals(0, structured.getCounters().getPartialRequestedFullPerformed());
+            assertEquals(0, structured.getCounters().getPartialFactorizations());
+            assertSolvesAsDense(matrix, lu);
+
+            matrix.add(n - 2, n - 1, 0.5); // an entry added in the last column
+            assertThrows(MatrixException.class, structured::factorizeReference);
+        }
+        LUDecomposition closed = tridiagonal(n).decomposeLU();
+        closed.close();
+        assertThrows(MatrixException.class, ((StructuredLuDecomposition) closed)::factorizeReference);
+    }
+
+    /**
+     * {@code update(false)} of a matrix without reference factorization uses fresh scale factors: its result does not
+     * depend on a factorization of the same matrix before it with very different values (decision 16 of the solver
+     * design: a contingency does not depend on the previous ones).
+     */
+    @Test
+    void testUpdateWithoutReferenceDoesNotDependOnPreviousFactorizations() {
+        // one 2x2 block [a b; c d] (values in column order a, c, b, d): the in-block pivot is chosen on scaled values
+        BlockStructure block = BlockStructure.of(new int[] {0, 1}, new int[] {0, 0});
+        double[][] results = new double[2][];
+        for (int run = 0; run < 2; run++) {
+            BlockLuMatrixFactory factory = new BlockLuMatrixFactory();
+            BlockLuMatrix reference = factory.create(new int[] {0, 2, 4}, new int[] {0, 1, 0, 1}, new double[] {1, 0.5, 0.25, 1}, block);
+            BlockLuMatrix other = factory.create(new int[] {0, 2, 4}, new int[] {0, 1, 0, 1}, new double[] {1, 0.9, 1e6, 1}, block);
+            try (LUDecomposition lu = reference.decomposeLU()) {
+                StructuredLuDecomposition structured = (StructuredLuDecomposition) lu;
+                structured.factorizeReference();
+                assertTrue(structured.useMatrix(other));
+                if (run == 0) {
+                    lu.update(true); // the other matrix with its first row dominated by b first
+                }
+                double[] v3 = {0.6, 1, 0.5, 1};
+                for (int e = 0; e < 4; e++) {
+                    other.setAtIndex(e, v3[e]);
+                }
+                lu.update(false);
+                double[] b = {1, 1};
+                lu.solve(b);
+                results[run] = b;
+            }
+        }
+        assertArrayEquals(results[1], results[0], 0);
     }
 
     @Test

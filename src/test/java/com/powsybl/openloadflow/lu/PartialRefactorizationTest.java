@@ -207,6 +207,121 @@ class PartialRefactorizationTest {
         }
     }
 
+    /**
+     * Values recomputed with rounding differences (a few ulps): bit for bit, every such entry counts as changed;
+     * within {@link LuOptions#partialChangeTolerance()}, they count as unchanged and only the real change is
+     * refactorized, the solves keeping the accuracy target (the factorized matrix is within the tolerance of the given
+     * one). A change beyond the tolerance always counts.
+     */
+    @Test
+    void roundingDifferencesWithinTheChangeTolerance() {
+        Grid base = Grid.of(NETWORK, 3, new boolean[BUSES]);
+        int[] branch = NETWORK.branches().get(0);
+        double[][] changed = branchChange(base.dense, branch[0], branch[1], 0.5);
+        double[] values = base.valuesOf(changed);
+        // every value off by up to 4 ulps, except exact zeros
+        Random random = new Random(5);
+        for (int e = 0; e < values.length; e++) {
+            for (int k = values[e] == 0 ? 0 : random.nextInt(5); k > 0; k--) {
+                values[e] = Math.nextUp(values[e]);
+            }
+        }
+        double changedFraction = Double.NaN;
+        for (double tolerance : new double[] {0, 0x1.0p-48}) {
+            LuOptions options = LuOptions.builder().partialChangeTolerance(tolerance).build();
+            LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), options);
+            EntryMap map = a.entryMap();
+            try (LuFactorization f = a.newFactorization()) {
+                f.factorizeReference(map, base.matrix.values());
+                f.factorizePartial(map, values, null, 0);
+                if (tolerance == 0) {
+                    assertEquals(FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, f.report().kind());
+                } else {
+                    assertEquals(FactorizationReport.Kind.PARTIAL, f.report().kind());
+                    changedFraction = f.report().changedFraction();
+                }
+                double[][] perturbed = copy(changed);
+                for (int j = 0; j < base.matrix.size(); j++) {
+                    for (int e = base.matrix.pattern().columnStart(j); e < base.matrix.pattern().columnStart(j + 1); e++) {
+                        perturbed[base.matrix.pattern().rowIndex(e)][j] = values[e];
+                    }
+                }
+                assertAccurate(f, perturbed, "tolerance " + tolerance);
+            }
+        }
+        // only the outage: the same fraction as without rounding differences
+        LuOptions options = LuOptions.builder().partialChangeTolerance(0x1.0p-48).build();
+        LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), options);
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(a.entryMap(), base.matrix.values());
+            f.factorizePartial(a.entryMap(), base.valuesOf(changed), null, 0);
+            assertEquals(f.report().changedFraction(), changedFraction);
+        }
+    }
+
+    /**
+     * A partial factorization replaced by a full one (too many changes) does not depend on the contingencies factorized
+     * before (decision 16), which rescaled their changed rows: it uses fresh scale factors.
+     */
+    @Test
+    void fullInsteadOfPartialDoesNotDependOnPreviousContingencies() {
+        Grid base = Grid.of(NETWORK, 4, new boolean[BUSES]);
+        LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), LuOptions.DEFAULT);
+        EntryMap map = a.entryMap();
+        int[] branch = NETWORK.branches().get(1);
+        double[] contingencyA = base.valuesOf(branchChange(base.dense, branch[0], branch[1], 0.25));
+        double[] contingencyB = base.matrix.values().clone();
+        for (int e = 0; e < contingencyB.length; e++) {
+            contingencyB[e] *= 1 + 0.1 * Math.sin(e); // every entry changed: more than the partial work limit
+        }
+        State afterA;
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(map, base.matrix.values());
+            f.factorizePartial(map, contingencyA, null, 0);
+            assertEquals(FactorizationReport.Kind.PARTIAL, f.report().kind());
+            f.factorizePartial(map, contingencyB, null, 0);
+            assertEquals(FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, f.report().kind());
+            afterA = State.of(f);
+        }
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(map, base.matrix.values());
+            f.factorizePartial(map, contingencyB, null, 0);
+            assertEquals(FactorizationReport.Kind.PARTIAL_REQUESTED_FULL_PERFORMED, f.report().kind());
+            State.of(f).assertSame(afterA, "contingency B alone");
+        }
+    }
+
+    /**
+     * With a change tolerance, an infinite value always counts as changed (the factorization reports it), and the STRICT
+     * verification of a caller change set ignores the differences within the tolerance, as the factorization does.
+     */
+    @Test
+    void changeToleranceWithInfiniteValuesAndStrictVerification() {
+        Grid base = Grid.of(NETWORK, 6, new boolean[BUSES]);
+        LuOptions options = LuOptions.builder().partialChangeTolerance(0x1.0p-48).accuracyPolicy(LuOptions.AccuracyPolicy.STRICT).build();
+        LuAnalysis a = LuAnalysis.analyze(base.matrix.pattern(), SyntheticGrids.acBlocks(BUSES), options);
+        EntryMap map = a.entryMap();
+        try (LuFactorization f = a.newFactorization()) {
+            f.factorizeReference(map, base.matrix.values());
+            for (double infinity : new double[] {Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+                for (int e : new int[] {0, base.matrix.values().length - 1}) {
+                    double[] values = base.matrix.values().clone();
+                    values[e] = infinity;
+                    assertThrows(NonFiniteValueException.class, () -> f.factorizePartial(map, values, null, 0), "entry " + e + " " + infinity);
+                }
+            }
+            // ulp noise everywhere, a real change in the columns of one branch: the change set of the branch is enough
+            int[] branch = NETWORK.branches().get(2);
+            double[] values = base.valuesOf(branchChange(base.dense, branch[0], branch[1], 0.5));
+            for (int e = 0; e < values.length; e++) {
+                values[e] = Math.nextUp(values[e]);
+            }
+            int[] changedColumns = {2 * branch[0], 2 * branch[0] + 1, 2 * branch[1], 2 * branch[1] + 1};
+            assertDoesNotThrow(() -> f.factorizePartial(map, values, changedColumns, changedColumns.length));
+            assertEquals(FactorizationReport.Kind.PARTIAL, f.report().kind());
+        }
+    }
+
     @Test
     void sequencesInsideAContingencyKeepTheReference() {
         // contingency A, Newton iterations on it (full factorizations), contingency B, back to A: the results of a

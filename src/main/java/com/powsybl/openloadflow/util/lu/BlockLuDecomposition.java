@@ -15,6 +15,7 @@ import com.powsybl.openloadflow.lu.CscPattern;
 import com.powsybl.openloadflow.lu.EntryMap;
 import com.powsybl.openloadflow.lu.FactorizationReport;
 import com.powsybl.openloadflow.lu.LuAnalysis;
+import com.powsybl.openloadflow.lu.LuCounters;
 import com.powsybl.openloadflow.lu.LuException;
 import com.powsybl.openloadflow.lu.LuFactorization;
 import com.powsybl.openloadflow.lu.PatternOutsideAnalysisException;
@@ -75,6 +76,11 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
 
     /** Number of entries of the matrix analysed, at the analysis. */
     private final int analysedValueCount;
+
+    /** Matrix of the reference factorization, its entry map and number of entries, or null. */
+    private BlockLuMatrix referenceMatrix;
+    private EntryMap referenceMap;
+    private int referenceValueCount;
 
     private final boolean diagonalPairing;
 
@@ -169,11 +175,34 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         return true;
     }
 
+    /**
+     * Kind of numeric factorization of the current values.
+     */
+    private enum FactorizationMode {
+        FULL,
+        PARTIAL, // relative to the reference factorization, when there is one for the current matrix
+        REFERENCE, // full, kept as the reference
+    }
+
     private void factorize() {
+        factorize(FactorizationMode.FULL);
+    }
+
+    private void factorize(FactorizationMode mode) {
         accuracyMissLogged = false;
         factorized = false;
         try {
-            factorization.factorize(currentMap, currentMatrix.getValues());
+            switch (mode) {
+                case FULL -> factorization.factorize(currentMap, currentMatrix.getValues());
+                case PARTIAL -> factorization.factorizePartial(currentMap, currentMatrix.getValues(), null, 0);
+                case REFERENCE -> {
+                    referenceMatrix = null;
+                    factorization.factorizeReference(currentMap, currentMatrix.getValues());
+                    referenceMatrix = currentMatrix;
+                    referenceMap = currentMap;
+                    referenceValueCount = valueCount;
+                }
+            }
         } catch (LuException e) {
             throw toMatrixException(e);
         }
@@ -190,7 +219,10 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
     /**
      * {@inheritDoc}
      * <p>
-     * Computes a new numeric factorization of the current values, whatever {@code allowIncrementalUpdate}.
+     * Computes a new numeric factorization of the current values: a full one if {@code allowIncrementalUpdate}
+     * (Newton-Raphson iterations), the solver keeping no pivot sequence from one factorization to the next; otherwise
+     * (values and zeros changed, e.g. a contingency), a partial one relative to the reference factorization if there is
+     * one for the current matrix ({@link #factorizeReference()}), else a full one with fresh scale factors.
      *
      * @throws MatrixException if entries have been added to the matrix since the decomposition, if the matrix is
      *                         numerically singular or has a non-finite value, or if the decomposition is closed
@@ -201,7 +233,39 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         if (currentMatrix.getValueCount() != valueCount) {
             throw new MatrixException("Elements have been added to the sparse matrix since initial decomposition");
         }
-        factorize();
+        if (allowIncrementalUpdate) {
+            factorize(FactorizationMode.FULL);
+        } else if (factorization.hasReference(currentMap)) {
+            factorize(FactorizationMode.PARTIAL);
+        } else {
+            // a change of values and zeros (e.g. a contingency) does not depend on the factorizations before it: fresh
+            // scale factors (decision 16 of the solver design), as a partial factorization or a reference has
+            factorization.resetScaling();
+            factorize(FactorizationMode.FULL);
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Fresh scale factors, so that the reference depends only on its values. The partial factorizations relative to
+     * it are the full factorizations with its scale factors on the unchanged rows and columns (decision D25 of the
+     * solver design), of values within {@link com.powsybl.openloadflow.lu.LuOptions#partialChangeTolerance()} of the
+     * given ones: their results depend only on the reference and the new values, not on the factorizations in
+     * between.
+     */
+    @Override
+    public void factorizeReference() {
+        checkOpen();
+        if (currentMatrix.getValueCount() != valueCount) {
+            throw new MatrixException("Elements have been added to the sparse matrix since initial decomposition");
+        }
+        factorize(FactorizationMode.REFERENCE);
+    }
+
+    @Override
+    public LuCounters getCounters() {
+        return factorization.counters();
     }
 
     /**
@@ -226,7 +290,11 @@ final class BlockLuDecomposition implements StructuredLuDecomposition {
         }
         EntryMap map;
         int count;
-        if (blockLuMatrix == matrix) {
+        if (blockLuMatrix == referenceMatrix) {
+            // the same map as the reference factorization: partial factorizations relative to it stay possible
+            map = referenceMap;
+            count = referenceValueCount;
+        } else if (blockLuMatrix == matrix) {
             map = analysis.entryMap();
             count = analysedValueCount;
         } else {

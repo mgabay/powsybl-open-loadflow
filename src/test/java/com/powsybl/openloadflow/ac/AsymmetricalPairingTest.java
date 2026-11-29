@@ -156,10 +156,16 @@ class AsymmetricalPairingTest {
 
     private static AcLoadFlowParameters createParameters(Network network, MatrixFactory matrixFactory, JacobianNaturalPairingMode mode,
                                                          boolean valueBased) {
+        return createParameters(network, matrixFactory, mode, valueBased, AcLoadFlowParameters.PRESERVE_JACOBIAN_STRUCTURE_DEFAULT_VALUE);
+    }
+
+    private static AcLoadFlowParameters createParameters(Network network, MatrixFactory matrixFactory, JacobianNaturalPairingMode mode,
+                                                         boolean valueBased, boolean preserveStructure) {
         LoadFlowParameters parameters = new LoadFlowParameters().setUseReactiveLimits(false).setDistributedSlack(false);
         OpenLoadFlowParameters parametersExt = OpenLoadFlowParameters.create(parameters)
                 .setJacobianNaturalPairing(mode)
                 .setAsymmetricalValueBasedSequencePairing(valueBased)
+                .setPreserveJacobianStructure(preserveStructure)
                 .setSlackBusSelectionMode(SlackBusSelectionMode.FIRST)
                 .setAsymmetrical(true);
         return OpenLoadFlowParameters.createAcParameters(network, parameters, parametersExt, matrixFactory,
@@ -483,12 +489,15 @@ class AsymmetricalPairingTest {
 
     /**
      * Newton-Raphson iterations with KLU, with a structure change at a given iteration (a sequence current balance
-     * deactivated and reactivated: the pairing is computed again at the current state), checking the residual of each
-     * solve on the model matrix and, for the value-based orientation, that each sequence pair after the change is on
-     * the diagonal of its 2x2 block with the larger product of entries (read from the model matrix).
+     * deactivated and reactivated), checking the residual of each solve on the model matrix and the orientation of
+     * each sequence pair after the change: without structure preservation, the pairing is computed again at the
+     * current state, and for the value-based orientation each sequence pair is on the diagonal of its 2x2 block with
+     * the larger product of entries (read from the model matrix); with structure preservation, the structure restored
+     * keeps the pairing of the reference structure, computed at the initial state.
      */
-    private static StructureChangeRun runWithStructureChange(Network network, boolean valueBased, int changeIteration) {
-        AcLoadFlowParameters acParameters = createParameters(network, new SparseMatrixFactory(), JacobianNaturalPairingMode.ENABLED, valueBased);
+    private static StructureChangeRun runWithStructureChange(Network network, boolean valueBased, boolean preserveStructure, int changeIteration) {
+        AcLoadFlowParameters acParameters = createParameters(network, new SparseMatrixFactory(), JacobianNaturalPairingMode.ENABLED, valueBased,
+                preserveStructure);
         LfNetwork lfNetwork = Networks.load(network, acParameters.getNetworkParameters()).get(0);
         try (AcLoadFlowContext context = new AcLoadFlowContext(lfNetwork, acParameters)) {
             var equationSystem = context.getEquationSystem();
@@ -508,7 +517,9 @@ class AsymmetricalPairingTest {
                     equation.setActive(false);
                     equation.setActive(true);
                     pairingAfterChange = JacobianSolverLayoutTestUtil.getPairing(j, equationSystem);
-                    flippedPairs = checkSequenceOrientation(pairingAfterChange, j.getMatrix().toDense(), equationSystem, lfNetwork, valueBased);
+                    // a preserved structure restored keeps the pairing computed at the initial state: no value-based orientation
+                    boolean orientedByValues = valueBased && !preserveStructure;
+                    flippedPairs = checkSequenceOrientation(pairingAfterChange, j.getMatrix().toDense(), equationSystem, lfNetwork, orientedByValues);
                 }
                 double[] dx = mismatch.clone();
                 j.solveTransposed(dx);
@@ -553,16 +564,22 @@ class AsymmetricalPairingTest {
      * Orientation of the sequence pairs after a structure change at a state where the sequence angles have rotated
      * (active power unbalance with X/R = 10, whose sequence voltage angles turn by about 90 degrees during the Newton
      * iterations): the value-based orientation follows the rotation, the fixed one does not, and both give the same
-     * solution in the same number of iterations.
+     * solution in the same number of iterations. With structure preservation, the structure restored after the change
+     * keeps the pairing of the reference structure, computed at the initial state where both orientations are the
+     * same: no pair is flipped, and the solution is the same.
      */
     @Test
     void testValueBasedOrientationAfterRotation() {
         // at iteration 8, 7 of the 8 sequence blocks have rotated past 45 degrees
-        StructureChangeRun fixed = runWithStructureChange(unbalanced('a', true, true), false, 8);
-        StructureChangeRun valueBased = runWithStructureChange(unbalanced('a', true, true), true, 8);
+        StructureChangeRun fixed = runWithStructureChange(unbalanced('a', true, true), false, false, 8);
+        StructureChangeRun valueBased = runWithStructureChange(unbalanced('a', true, true), true, false, 8);
         assertEquals(0, fixed.flippedPairs());
         assertTrue(valueBased.flippedPairs() > 0);
         assertEquals(fixed.iterations(), valueBased.iterations());
         assertArrayEquals(fixed.state(), valueBased.state(), STATE_TOLERANCE);
+        StructureChangeRun preserved = runWithStructureChange(unbalanced('a', true, true), true, true, 8);
+        assertEquals(0, preserved.flippedPairs());
+        assertEquals(fixed.iterations(), preserved.iterations());
+        assertArrayEquals(fixed.state(), preserved.state(), STATE_TOLERANCE);
     }
 }

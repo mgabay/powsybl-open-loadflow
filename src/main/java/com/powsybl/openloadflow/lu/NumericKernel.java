@@ -11,8 +11,10 @@ package com.powsybl.openloadflow.lu;
  * Numeric kernel of a kernel block size (decision D16 of the design): numeric factorization and triangular solves on
  * internally numbered vectors. Solves are composed of four triangular primitives, each on all blocks or on a set of
  * blocks (sparse right-hand sides and selected outputs, decision D31). {@code U} is stored unnormalized (the rows of
- * {@code D U}), so the diagonal blocks are applied inside the {@code D U} solves rather than by a separate primitive. Kernels work on primitive arrays only, so that another implementation (e.g. a SIMD or
- * native backend) could be added without touching the analysis or the API, and pass the same tests.
+ * {@code D U}), so the diagonal blocks are applied inside the {@code D U} solves rather than by a separate primitive.
+ * Panel solves handle several right-hand sides at once (decision D30). Kernels work on primitive arrays only, so that
+ * another implementation (e.g. a SIMD or native backend) could be added without touching the analysis or the API, and
+ * pass the same tests.
  *
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
@@ -79,4 +81,17 @@ interface NumericKernel {
         forwardDUT(factors, y, null, 0);
         backwardLT(factors, y, null, 0);
     }
+
+    /**
+     * Solves {@code L (D U) Z = Z} in place for a panel of {@code w} right-hand sides interleaved by slot: entry
+     * {@code r} of slot {@code i} at {@code z[i * w + r]}. The factors of each block are loaded once for the panel,
+     * and each right-hand side goes through the operations of {@link #solve(Factors, double[])} in the same order,
+     * so that the results are bitwise those of single solves.
+     */
+    void solvePanel(Factors factors, double[] z, int w);
+
+    /**
+     * Solves {@code (L (D U))^T Z = Z} in place for an interleaved panel, as {@link #solvePanel(Factors, double[], int)}.
+     */
+    void solvePanelTransposed(Factors factors, double[] z, int w);
 }

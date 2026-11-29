@@ -39,12 +39,12 @@ import java.util.Objects;
  *                      in the accuracy study it fired on 3.3% of 480 real solves and on all solves whose unrefined
  *                      backward error exceeded 1e-13 (largest value 2.6e2 elsewhere). This implementation scales rows to
  *                      [1, 2) rather than [0.71, 1.41), so that scaled ratios differ by up to 2x from the study, and its
- *                      exact minimum degree order differs: on the non-stressed RTE 6515 matrices it measures 5.7e2 to
- *                      6.3e2 (margin 1.6x instead of 3.8x).
+ *                      minimum degree order differs: on the non-stressed RTE 6515 matrices it measures 2.6e2 (margin
+ *                      3.9x).
  * @param rgrowthThreshold refinement is armed when the scaled reciprocal pivot growth (smallest ratio of the largest
  *                         entry of a column of the scaled matrix to the largest entry of the same column of the scaled
  *                         {@code U}) is below this value. Default 1e-2, same calibration as {@code maxLThreshold} (0.1-0.3
- *                         on non-stressed data in the study, 0.021-0.024 on non-stressed RTE 6515 matrices here). When
+ *                         on non-stressed data in the study, 0.37-0.49 on the non-stressed RTE AC matrices here). When
  *                         the scale factors are reused, the column maxima of the matrix are those of the last scaling,
  *                         an approximation.
  * @param singularPivotThreshold below this smallest scaled pivot, or when a pivot was perturbed, the matrix is checked
@@ -60,7 +60,13 @@ import java.util.Objects;
  *                                    convergence is slower when a perturbation of relative size 1.5e-8 must be corrected.
  * @param rescaleEveryFactorization whether the scale factors are recomputed at every factorization (true) or only at
  *                                  the first factorization of a numeric object (default false: Newton iterations change
- *                                  values smoothly, and the scale factors only steer pivot choices and indicators)
+ *                                  values smoothly, and the scale factors only steer pivot choices and indicators;
+ *                                  measured on the dumped Newton sequences: reuse only arms refinement on 2 more of 477
+ *                                  solves, while rescaling costs about 45% of a refactorization on RTE 6515)
+ * @param panelWidth number of right-hand sides solved together by the multiple right-hand side solves (1 to 64), which
+ *                   allocate a panel of {@code 8 * panelWidth} bytes per unknown at first use. Default 32: on RTE 6515
+ *                   (32 right-hand sides, gather and scatter included), 45 to 51 us per right-hand side, against 56 for
+ *                   16, 65 for 8, 88 for 4 and 115 one at a time; the panel then takes 3.3 MB
  * @author Michaël Gabay {@literal <michael.gabay at artelys.com>}
  */
 public record LuOptions(KernelSelection kernel,
@@ -77,7 +83,8 @@ public record LuOptions(KernelSelection kernel,
                         AccuracyPolicy accuracyPolicy,
                         int refinementMaxSteps,
                         int refinementMaxStepsPerturbed,
-                        boolean rescaleEveryFactorization) {
+                        boolean rescaleEveryFactorization,
+                        int panelWidth) {
 
     /**
      * Kernel block size selection.
@@ -126,6 +133,9 @@ public record LuOptions(KernelSelection kernel,
         if (refinementMaxSteps < 0 || refinementMaxStepsPerturbed < 0) {
             throw new IllegalArgumentException("Refinement step budgets must be non-negative");
         }
+        if (panelWidth < 1 || panelWidth > 64) {
+            throw new IllegalArgumentException("panelWidth must be between 1 and 64: " + panelWidth);
+        }
     }
 
     private static void checkPositive(String name, double value, boolean zeroAllowed) {
@@ -168,6 +178,7 @@ public record LuOptions(KernelSelection kernel,
         private int refinementMaxSteps = 3;
         private int refinementMaxStepsPerturbed = 10;
         private boolean rescaleEveryFactorization = false;
+        private int panelWidth = 32;
 
         private Builder() {
         }
@@ -188,6 +199,7 @@ public record LuOptions(KernelSelection kernel,
             refinementMaxSteps = o.refinementMaxSteps;
             refinementMaxStepsPerturbed = o.refinementMaxStepsPerturbed;
             rescaleEveryFactorization = o.rescaleEveryFactorization;
+            panelWidth = o.panelWidth;
         }
 
         /** Sets {@link LuOptions#kernel()}. */
@@ -280,6 +292,12 @@ public record LuOptions(KernelSelection kernel,
             return this;
         }
 
+        /** Sets {@link LuOptions#panelWidth()}. */
+        public Builder panelWidth(int value) {
+            panelWidth = value;
+            return this;
+        }
+
         /**
          * Builds the options.
          *
@@ -289,7 +307,7 @@ public record LuOptions(KernelSelection kernel,
             return new LuOptions(kernel, maxPaddingFraction, denseNodeMinDegree, denseNodeFactor, orderingWorkCapFactor,
                     perturbation, perturbationThreshold, maxLThreshold, rgrowthThreshold, singularPivotThreshold,
                     singularConditionThreshold, accuracyPolicy, refinementMaxSteps, refinementMaxStepsPerturbed,
-                    rescaleEveryFactorization);
+                    rescaleEveryFactorization, panelWidth);
         }
     }
 }

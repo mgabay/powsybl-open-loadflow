@@ -34,6 +34,7 @@ class LuOptionsTest {
         assertEquals(3, o.refinementMaxSteps());
         assertEquals(10, o.refinementMaxStepsPerturbed());
         assertFalse(o.rescaleEveryFactorization());
+        assertEquals(32, o.panelWidth());
     }
 
     @Test
@@ -54,6 +55,7 @@ class LuOptionsTest {
                 .refinementMaxSteps(0)
                 .refinementMaxStepsPerturbed(1)
                 .rescaleEveryFactorization(true)
+                .panelWidth(64)
                 .build();
         assertEquals(LuOptions.KernelSelection.SCALAR, o.kernel());
         assertEquals(0, o.maxPaddingFraction());
@@ -70,6 +72,7 @@ class LuOptionsTest {
         assertEquals(0, o.refinementMaxSteps());
         assertEquals(1, o.refinementMaxStepsPerturbed());
         assertTrue(o.rescaleEveryFactorization());
+        assertEquals(64, o.panelWidth());
         assertEquals(o, o.toBuilder().build());
         assertEquals(LuOptions.DEFAULT, LuOptions.DEFAULT.toBuilder().build());
     }
@@ -88,6 +91,8 @@ class LuOptionsTest {
         assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().singularConditionThreshold(0).build());
         assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().refinementMaxSteps(-1).build());
         assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().refinementMaxStepsPerturbed(-1).build());
+        assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().panelWidth(0).build());
+        assertThrows(IllegalArgumentException.class, () -> LuOptions.builder().panelWidth(65).build());
         assertThrows(NullPointerException.class, () -> LuOptions.builder().kernel(null).build());
         assertThrows(NullPointerException.class, () -> LuOptions.builder().accuracyPolicy(null).build());
     }

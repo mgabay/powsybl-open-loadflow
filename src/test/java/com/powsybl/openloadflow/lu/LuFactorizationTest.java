@@ -90,24 +90,31 @@ class LuFactorizationTest {
 
     @Test
     void wideScalingIsAccurateOrFlagged() {
-        // row and column scale factors over 16 orders of magnitude: one-pass equilibration can make good pivots look
-        // tiny, and the scalar kernel then perturbs them. Safety net (D21): every unrefined solve either meets R41 or
-        // comes from a factorization that armed refinement (the perturbation itself is corrected in a later step)
-        long seed = 1130L;
+        // observed with this seed: 100 of 300 factorizations armed (worst unrefined berr 0.98 among them), 2.5e-16 elsewhere
+        double[] armed = wideScalingSafetyNet(SCALAR, RandomSystems.Params.DEFAULT.withItemSize(1), 1130L, 300);
+        assertTrue(armed[0] > 0 && armed[0] < 150, "armed " + armed[0]);
+        assertTrue(armed[1] > 1e-12, "the armed cases include some that need the perturbation correction");
+    }
+
+    /**
+     * Row and column scale factors over 16 orders of magnitude: one-pass equilibration can make good pivots look
+     * tiny, and the kernel then perturbs them. Safety net (D21): every unrefined solve either meets R41 or comes from
+     * a factorization that armed refinement (the perturbation itself is corrected in a later step). Returns the number
+     * of armed factorizations and the worst unrefined backward error among them.
+     */
+    static double[] wideScalingSafetyNet(LuOptions options, RandomSystems.Params params, long seed, int trials) {
         Random random = new Random(seed);
-        int flagged = 0;
-        double worstUnflagged = 0;
-        double worstFlagged = 0;
-        int trials = 300;
+        int armedCount = 0;
+        double worstArmed = 0;
         for (int trial = 0; trial < trials; trial++) {
-            RandomSystems.Case c = RandomSystems.generate(random, RandomSystems.Params.DEFAULT.withItemSize(1).withMaxItems(1 + random.nextInt(60)));
+            RandomSystems.Case c = RandomSystems.generate(random, params.withMaxItems(1 + random.nextInt(60)));
             CscMatrix a = c.matrix();
             double[][] dense = a.toDense();
-            LuAnalysis analysis = LuAnalysis.analyze(a.pattern(), c.blocks(), SCALAR);
+            LuAnalysis analysis = LuAnalysis.analyze(a.pattern(), c.blocks(), options.toBuilder().accuracyPolicy(LuOptions.AccuracyPolicy.NONE).build());
             try (LuFactorization f = analysis.newFactorization()) {
                 f.factorize(analysis.entryMap(), a.values());
                 boolean armed = f.report().refinementArmed();
-                flagged += armed ? 1 : 0;
+                armedCount += armed ? 1 : 0;
                 for (boolean transposed : new boolean[] {false, true}) {
                     double[] b = new double[a.size()];
                     for (int i = 0; i < b.length; i++) {
@@ -121,18 +128,14 @@ class LuFactorizationTest {
                     }
                     double berr = Accuracy.backwardError(dense, x, b, transposed);
                     if (armed) {
-                        worstFlagged = Math.max(worstFlagged, berr);
+                        worstArmed = Math.max(worstArmed, berr);
                     } else {
-                        worstUnflagged = Math.max(worstUnflagged, berr);
                         assertTrue(berr <= 1e-12, "seed " + seed + " trial " + trial + " berr " + berr + " " + c.description());
                     }
                 }
             }
         }
-        // observed with this seed: 100 of 300 factorizations armed (worst unrefined berr 0.98 among them), 2.5e-16 elsewhere
-        assertTrue(flagged > 0 && flagged < trials / 2, "armed " + flagged);
-        assertTrue(worstFlagged > 1e-12, "the armed cases are those that need the correction");
-        assertTrue(worstUnflagged <= 1e-12);
+        return new double[] {armedCount, worstArmed};
     }
 
     @Test
@@ -229,14 +232,6 @@ class LuFactorizationTest {
             }
         }
         return e;
-    }
-
-    @Test
-    void blockKernelNotAvailableYet() {
-        CscMatrix m = matrix(new double[][] {{2, 1}, {1, 2}});
-        LuAnalysis a = LuAnalysis.analyze(m.pattern(), BlockStructure.of(new int[] {0, 1}, new int[] {0, 0}), LuOptions.DEFAULT);
-        assertEquals(2, a.kernelBlockSize());
-        assertThrows(UnsupportedOperationException.class, a::newFactorization);
     }
 
     @Test
@@ -418,6 +413,34 @@ class LuFactorizationTest {
             }
         }
         assertArrayEquals(new boolean[] {true, true, true, true}, classes);
+    }
+
+    /**
+     * NaN and both infinities in every entry of a matrix, one at a time: each factorization fails with
+     * {@link NonFiniteValueException}, and the next factorization with the finite values succeeds (work vector cleared).
+     */
+    static void checkNonFiniteInEveryEntry(CscMatrix m, BlockStructure blocks, LuOptions options) {
+        LuAnalysis a = LuAnalysis.analyze(m.pattern(), blocks, options);
+        int n = m.size();
+        double[][] dense = m.toDense();
+        try (LuFactorization f = a.newFactorization()) {
+            for (int e = 0; e < m.pattern().nonZeroCount(); e++) {
+                for (double bad : new double[] {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+                    double[] values = m.values().clone();
+                    values[e] = bad;
+                    assertThrows(NonFiniteValueException.class, () -> f.factorize(a.entryMap(), values), "entry " + e + " value " + bad);
+                    assertThrows(IllegalStateException.class, () -> f.solve(new double[n]));
+                }
+                f.factorize(a.entryMap(), m.values());
+                double[] b = new double[n];
+                for (int i = 0; i < n; i++) {
+                    b[i] = i + 1;
+                }
+                double[] x = b.clone();
+                f.solve(x);
+                assertTrue(Accuracy.backwardError(dense, x, b, false) <= 1e-14);
+            }
+        }
     }
 
     @Test

@@ -224,7 +224,7 @@ class BlockLuDecompositionTest {
         }
         MatrixException e = assertThrows(MatrixException.class, m::decomposeLU);
         assertInstanceOf(SingularMatrixException.class, e.getCause());
-        // same without structural diagonal (paired by a matching of these values: no second analysis)
+        // same without structural diagonal (paired by a matching of these values)
         Matrix noDiagonal = new BlockLuMatrixFactory().create(3, 3, 6);
         double[][] singularNoDiagonal = {{0, 1, 1}, {1, 0, 1}, {1, -1, 0}};
         for (int j = 0; j < 3; j++) {
@@ -262,7 +262,7 @@ class BlockLuDecompositionTest {
             double[] x = {9, 19, 34};
             lu.solve(x);
             assertArrayEquals(new double[] {1, 1, 1}, x, 1e-14);
-            // all values zero: singular with the pairing of the analysis and without any matching of the values
+            // all values zero: singular (threshold pivoting finds no pivot either)
             m.reset();
             assertThrows(MatrixException.class, lu::update);
         }
@@ -272,9 +272,9 @@ class BlockLuDecompositionTest {
      * Matrices whose entry at row {@code (j + 1) % n} dominates column {@code j} at the decomposition, so that the
      * columns are matched with these rows, then vanishes (as the entries of a structure mapped onto a reference
      * structure), leaving the regular permutation matrix of the entries at rows {@code (j + 2) % n}, whose static pivots
-     * on the matched pairing are all zero. The solver alone reports some of them singular (orders 5, 8 and 9: the
-     * correction of the perturbed pivots is computed from factors with a growth of 1e8): the decomposition analyses
-     * them again with a matching of the current values.
+     * on the matched pairing are all zero. The static singularity verdict of some of them was singular (orders 5, 8 and 9:
+     * the correction of the perturbed pivots computed from factors with a growth of 1e8); the solver arbitrates it with
+     * its threshold-pivoting fallback (decision D57), with the pairing of the analysis kept.
      */
     @Test
     void testUpdateWithPivotsVanishingFromTheMatchedPairing() {
@@ -314,9 +314,8 @@ class BlockLuDecompositionTest {
     }
 
     /**
-     * Full structural diagonal holding zeros, regular through the off-diagonal entries (a cyclic permutation): when the
-     * diagonal pairing gives a singular verdict, the decomposition analyses the matrix again with a matching of its
-     * values.
+     * Full structural diagonal holding zeros, regular through the off-diagonal entries (a cyclic permutation): every static
+     * pivot of the diagonal pairing is zero, and the solver's threshold-pivoting fallback decides (decision D57).
      */
     @Test
     void testDecompositionWithZeroDiagonalValues() {

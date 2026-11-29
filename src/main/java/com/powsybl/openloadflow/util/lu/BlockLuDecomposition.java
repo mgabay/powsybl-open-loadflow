@@ -16,7 +16,6 @@ import com.powsybl.openloadflow.lu.FactorizationReport;
 import com.powsybl.openloadflow.lu.LuAnalysis;
 import com.powsybl.openloadflow.lu.LuException;
 import com.powsybl.openloadflow.lu.LuFactorization;
-import com.powsybl.openloadflow.lu.SingularMatrixException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,14 +32,13 @@ import java.util.Objects;
  *     Flow builds with its natural equation/variable pairing (each equation paired on the diagonal with the variable it
  *     determines, e.g. the active power balance of a bus with its voltage angle), and of the DC and admittance systems,
  *     whose numbering already pairs them;</li>
- *     <li>otherwise, a maximum product matching of the values given to {@link BlockLuMatrix#decomposeLU()}.</li>
+ *     <li>otherwise, a maximum product matching of the values given to {@link BlockLuMatrix#decomposeLU()}, kept for
+ *     all later updates.</li>
  * </ul>
  * Paired columns with the same couplings (e.g. the two equations of an AC bus) are then grouped into 2x2 blocks
  * ({@link com.powsybl.openloadflow.lu.LuOptions#supervariables()}), inside which pivots are chosen from the values at
  * every factorization. A numerically poor pairing is caught by the accuracy control of the solver (refinement, then a
- * threshold-pivoting fallback), at a cost but without loss of accuracy. The pairing is kept by later updates, except
- * when a factorization is reported singular: the matrix is then analysed again with a matching of its current values
- * (see {@link #factorize(boolean)}).
+ * threshold-pivoting fallback), at a cost but without loss of accuracy.
  * <p>
  * {@link #update(boolean)} always computes a new numeric factorization: the solver keeps no pivot sequence from one
  * factorization to the next, so incremental updates have no meaning (and no accuracy risk).
@@ -59,15 +57,13 @@ final class BlockLuDecomposition implements LUDecomposition {
 
     private final BlockLuMatrix matrix;
 
-    private final CscPattern pattern;
-
     private final int valueCount;
 
-    private boolean diagonalPairing;
+    private final boolean diagonalPairing;
 
-    private LuAnalysis analysis;
+    private final LuAnalysis analysis;
 
-    private LuFactorization factorization;
+    private final LuFactorization factorization;
 
     /** Whether the accuracy miss of the current factorization has been logged. */
     private boolean accuracyMissLogged;
@@ -81,7 +77,7 @@ final class BlockLuDecomposition implements LUDecomposition {
             throw new MatrixException("matrix is not square");
         }
         long start = System.nanoTime();
-        pattern = matrix.toPattern();
+        CscPattern pattern = matrix.toPattern();
         valueCount = pattern.nonZeroCount();
         diagonalPairing = hasFullDiagonal(pattern);
         try {
@@ -97,8 +93,7 @@ final class BlockLuDecomposition implements LUDecomposition {
         }
         factorization = analysis.newFactorization();
         try {
-            // a matching of these very values gives the same verdict again: no second analysis then
-            factorize(diagonalPairing);
+            factorize();
         } catch (MatrixException e) {
             factorization.close();
             throw e;
@@ -129,31 +124,10 @@ final class BlockLuDecomposition implements LUDecomposition {
         return true;
     }
 
-    /**
-     * Factorizes the current values.
-     * <p>
-     * The pairing of the analysis (the diagonal, or a matching of the values of an earlier factorization) is static: the
-     * values of the matrix may since have moved away from it, up to exact zeros on its pivots (e.g. the entries of a
-     * structure mapped by Open Load Flow onto a reference structure, whose removed equations get unit entries off the
-     * pivots of a matching). The solver perturbs such pivots, and its singularity verdict then relies on a correction
-     * computed from factors with a large growth, which can wrongly report a regular matrix singular. So a singular
-     * verdict is checked with a new analysis, whose pairing is a maximum product matching of the current values (the
-     * pairing of the analysis of a matrix given without structural diagonal), and the new analysis is kept if it
-     * succeeds. Truly singular matrices cost this second analysis.
-     *
-     * @param reanalyzeIfSingular whether to check a singular verdict with a new analysis (false when the pairing of the
-     *                            analysis is already a matching of the current values)
-     */
-    private void factorize(boolean reanalyzeIfSingular) {
+    private void factorize() {
         accuracyMissLogged = false;
-        double[] values = matrix.getValues();
         try {
-            factorization.factorize(analysis.entryMap(), values);
-        } catch (SingularMatrixException e) {
-            if (!reanalyzeIfSingular) {
-                throw toMatrixException(e);
-            }
-            reanalyze(values, e);
+            factorization.factorize(analysis.entryMap(), matrix.getValues());
         } catch (LuException e) {
             throw toMatrixException(e);
         }
@@ -166,32 +140,10 @@ final class BlockLuDecomposition implements LUDecomposition {
         }
     }
 
-    private void reanalyze(double[] values, SingularMatrixException verdict) {
-        LuAnalysis newAnalysis;
-        LuFactorization newFactorization = null;
-        try {
-            newAnalysis = LuAnalysis.analyze(pattern, BlockStructure.none(pattern.size()), matrix.getOptions(), values);
-            newFactorization = newAnalysis.newFactorization();
-            newFactorization.factorize(newAnalysis.entryMap(), values);
-        } catch (LuException e) {
-            if (newFactorization != null) {
-                newFactorization.close();
-            }
-            throw toMatrixException(e);
-        }
-        LOGGER.debug("Block LU factorization of a matrix of order {} singular with the pairing of its analysis ({}), regular with a matching of its values",
-                pattern.size(), verdict.getMessage());
-        factorization.close();
-        analysis = newAnalysis;
-        factorization = newFactorization;
-        diagonalPairing = false;
-    }
-
     /**
      * {@inheritDoc}
      * <p>
-     * Computes a new numeric factorization of the current values, whatever {@code allowIncrementalUpdate} (with a new
-     * analysis if the pairing of the current one gives a singular verdict).
+     * Computes a new numeric factorization of the current values, whatever {@code allowIncrementalUpdate}.
      *
      * @throws MatrixException if entries have been added to the matrix since the decomposition, or if the matrix is
      *                         numerically singular or has a non-finite value
@@ -201,7 +153,7 @@ final class BlockLuDecomposition implements LUDecomposition {
         if (matrix.getValueCount() != valueCount) {
             throw new MatrixException("Elements have been added to the sparse matrix since initial decomposition");
         }
-        factorize(true);
+        factorize();
     }
 
     @Override

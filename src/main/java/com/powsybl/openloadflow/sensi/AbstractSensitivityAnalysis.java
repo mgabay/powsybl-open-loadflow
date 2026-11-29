@@ -29,6 +29,7 @@ import com.powsybl.openloadflow.lf.util.ActivePowerDistribution;
 import com.powsybl.openloadflow.lf.util.ParticipatingElement;
 import com.powsybl.openloadflow.network.*;
 import com.powsybl.openloadflow.network.impl.*;
+import com.powsybl.openloadflow.util.BufferedDenseMatrix;
 import com.powsybl.openloadflow.util.Evaluable;
 import com.powsybl.openloadflow.util.Indexed;
 import com.powsybl.openloadflow.util.PerUnit;
@@ -935,18 +936,26 @@ abstract class AbstractSensitivityAnalysis<V extends Enum<V> & Quantity, E exten
     static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> DenseMatrix initFactorsRhs(EquationSystem<V, E> equationSystem,
                                                                                                    SensitivityFactorGroupList<V, E> factorsGroups,
                                                                                                    Map<LfBus, Double> participationByBus) {
-        // otherwise, defining the rhs matrix will result in integer overflow
         int equationCount = equationSystem.getIndex().getColumnCount();
         int factorsGroupCount = factorsGroups.getList().size();
+        checkFactorsGroupCount(equationCount, factorsGroupCount);
+
+        // values accessible in bulk, for the multiple right-hand side solves of the LU decompositions that use them
+        DenseMatrix rhs = new BufferedDenseMatrix(equationCount, factorsGroupCount);
+        fillRhsSensitivityVariable(factorsGroups, rhs, participationByBus);
+        return rhs;
+    }
+
+    /**
+     * @throws PowsyblException if the states of the factor groups (one column per group) do not fit in a dense matrix
+     */
+    static void checkFactorsGroupCount(int equationCount, int factorsGroupCount) {
+        // otherwise, defining the rhs matrix will result in integer overflow
         int maxFactorsGroups = Integer.MAX_VALUE / (equationCount * Double.BYTES);
         if (factorsGroupCount > maxFactorsGroups) {
             throw new PowsyblException("Too many factors groups " + factorsGroupCount
                     + ", maximum is " + maxFactorsGroups + " for a system with " + equationCount + " equations");
         }
-
-        DenseMatrix rhs = new DenseMatrix(equationCount, factorsGroupCount);
-        fillRhsSensitivityVariable(factorsGroups, rhs, participationByBus);
-        return rhs;
     }
 
     protected static <V extends Enum<V> & Quantity, E extends Enum<E> & Quantity> void fillRhsSensitivityVariable(SensitivityFactorGroupList<V, E> factorGroups,

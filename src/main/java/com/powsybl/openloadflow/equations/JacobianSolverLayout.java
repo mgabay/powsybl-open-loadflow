@@ -627,4 +627,12 @@ final class JacobianSolverLayout {
     int[] getRowPositions() {
         return rowPositionsOrIdentity();
     }
+
+    /**
+     * @return the solver position of each model row, or null if the row permutation is the identity: not a copy, must
+     * not be modified
+     */
+    int[] getRowPositionsOrNull() {
+        return rowPositions;
+    }
 }

@@ -14,6 +14,7 @@ import com.powsybl.math.matrix.LUDecomposition;
 import com.powsybl.math.matrix.Matrix;
 import com.powsybl.math.matrix.MatrixException;
 import com.powsybl.math.matrix.MatrixFactory;
+import com.powsybl.openloadflow.util.BufferedDenseMatrix;
 import com.powsybl.openloadflow.util.lu.BlockLuMatrix;
 import com.powsybl.openloadflow.util.lu.BlockLuMatrixFactory;
 import com.powsybl.openloadflow.util.lu.StructuredLuDecomposition;
@@ -1508,7 +1509,9 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     /** Requires a square equation system. */
     public void solve(DenseMatrix b) {
         LUDecomposition decomposition = getLUDecomposition();
-        if (mapping != null) {
+        if (decomposition instanceof StructuredLuDecomposition structuredLu && b instanceof BufferedDenseMatrix bufferedB) {
+            solveBuffered(structuredLu, bufferedB, false);
+        } else if (mapping != null) {
             solveMapped(decomposition, b, false);
         } else if (layout != null && !mapped) {
             layout.solve(decomposition, b);
@@ -1520,13 +1523,77 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
     /** Requires a square equation system. */
     public void solveTransposed(DenseMatrix b) {
         LUDecomposition decomposition = getLUDecomposition();
-        if (mapping != null) {
+        if (decomposition instanceof StructuredLuDecomposition structuredLu && b instanceof BufferedDenseMatrix bufferedB) {
+            solveBuffered(structuredLu, bufferedB, true);
+        } else if (mapping != null) {
             solveMapped(decomposition, b, true);
         } else if (layout != null && !mapped) {
             layout.solveTransposed(decomposition, b);
         } else {
             decomposition.solveTransposed(b);
         }
+    }
+
+    /**
+     * Whether {@link #solveTransposedSelected} is available: the LU decomposition of the current structure supports
+     * sparse right-hand sides with selected outputs ({@link StructuredLuDecomposition}). Requires a square equation
+     * system; updates the decomposition if needed, as a solve would.
+     */
+    public boolean supportsSelectedSolves() {
+        return getLUDecomposition() instanceof StructuredLuDecomposition;
+    }
+
+    /**
+     * Solves {@code A^T X = B} (the system of {@link #solveTransposed(DenseMatrix)}) for sparse right-hand sides indexed
+     * by equation column and returns the requested rows (variables) of the solutions only (design decision D55):
+     * only the parts of the factors on the paths from the non-zeros and from the requested rows are used. The returned
+     * values are bitwise those of {@link #solveTransposed(DenseMatrix)}.
+     *
+     * @param rhsStart start of each right-hand side in {@code rhsIndex} and {@code rhsValue} ({@code rhsColumns + 1}
+     *                 values)
+     * @param rhsIndex equation columns of the non-zeros (duplicates are summed)
+     * @param rhsValue values of the non-zeros
+     * @param rhsColumns number of right-hand sides
+     * @param outRows variable rows to return
+     * @param outCount number of rows to return
+     * @param out receives row {@code outRows[k]} of solution {@code r} at {@code out[r * outCount + k]}
+     * @throws IllegalStateException if the decomposition does not support it (see {@link #supportsSelectedSolves()})
+     * @throws IllegalArgumentException if an index is out of range
+     */
+    public void solveTransposedSelected(int[] rhsStart, int[] rhsIndex, double[] rhsValue, int rhsColumns, int[] outRows, int outCount, double[] out) {
+        if (!(getLUDecomposition() instanceof StructuredLuDecomposition decomposition)) {
+            throw new IllegalStateException("The LU decomposition does not support selected solves");
+        }
+        int[] columnPositions;
+        int[] rowPositions;
+        if (mapping != null) {
+            columnPositions = mapping.columnMap;
+            rowPositions = mapping.rowMap;
+        } else if (layout != null && !mapped) {
+            columnPositions = layout.getColumnPositions();
+            rowPositions = layout.getRowPositionsOrNull();
+        } else {
+            columnPositions = null;
+            rowPositions = null;
+        }
+        int n = equationSystem.getIndex().getColumnCount();
+        int nonZeroCount = rhsColumns > 0 ? rhsStart[rhsColumns] : 0;
+        int[] physicalRhsIndex = new int[nonZeroCount];
+        for (int q = 0; q < nonZeroCount; q++) {
+            physicalRhsIndex[q] = position(rhsIndex[q], columnPositions, n);
+        }
+        int[] physicalOutIndex = new int[outCount];
+        for (int k = 0; k < outCount; k++) {
+            physicalOutIndex[k] = position(outRows[k], rowPositions, n);
+        }
+        decomposition.solveSparse(rhsStart, physicalRhsIndex, rhsValue, rhsColumns, physicalOutIndex, outCount, out, true);
+    }
+
+    private static int position(int index, int[] positions, int n) {
+        if (index < 0 || index >= n) {
+            throw new IllegalArgumentException("Index out of range: " + index);
+        }
+        return positions != null ? positions[index] : index;
     }
 
     // The matrix is J^T (rows are variables, columns are equations): a transposed solve takes a right-hand side indexed
@@ -1623,6 +1690,75 @@ public class JacobianMatrix<V extends Enum<V> & Quantity, E extends Enum<E> & Qu
                 xValues.get(j * size, column);
                 for (int i = 0; i < solutionMap.length; i++) {
                     b.set(i, firstColumn + j, column[solutionMap[i]]);
+                }
+            }
+        }
+    }
+
+    /**
+     * Maximum number of values of a block of right-hand sides solved at once by {@link #solveBuffered} (8 MB): large
+     * enough for the multiple right-hand side solves of the structured decomposition to run on full panels, and bounded
+     * whatever the number of right-hand sides.
+     */
+    private static final int MAX_BUFFERED_BLOCK_VALUE_COUNT = 1 << 20;
+
+    /**
+     * Solves a matrix of right-hand sides held in a buffer with a structured decomposition: each block of columns is
+     * copied in bulk from the buffer, permuted to the numbering of the decomposition (solver layout or mapping onto the
+     * reference structure, zeros in the dead slots) in an array, solved in place, and copied back; no element by element
+     * access to the matrix. Same solutions as the other solve paths.
+     */
+    private void solveBuffered(StructuredLuDecomposition decomposition, BufferedDenseMatrix b, boolean transposed) {
+        int n = b.getRowCount();
+        int size;
+        int[] rhsPositions; // position in the numbering of the decomposition of each right-hand side row, null for the identity
+        int[] solutionPositions; // position of each solution row
+        if (mapping != null) {
+            size = mapping.size;
+            rhsPositions = transposed ? mapping.columnMap : mapping.rowMap;
+            solutionPositions = transposed ? mapping.rowMap : mapping.columnMap;
+        } else if (layout != null && !mapped) {
+            size = n;
+            rhsPositions = transposed ? layout.getColumnPositions() : layout.getRowPositionsOrNull();
+            solutionPositions = transposed ? layout.getRowPositionsOrNull() : layout.getColumnPositions();
+        } else {
+            size = n;
+            rhsPositions = null;
+            solutionPositions = null;
+        }
+        checkRightHandSideSize(n, rhsPositions != null ? rhsPositions.length : size);
+        int columnCount = b.getColumnCount();
+        if (columnCount == 0) {
+            return;
+        }
+        int blockColumnCount = Math.clamp(MAX_BUFFERED_BLOCK_VALUE_COUNT / Math.max(size, 1), 1, columnCount);
+        double[] work = new double[size * blockColumnCount];
+        double[] column = rhsPositions != null || solutionPositions != null ? new double[n] : null;
+        DoubleBuffer values = b.getValues();
+        for (int firstColumn = 0; firstColumn < columnCount; firstColumn += blockColumnCount) {
+            int blockColumnUsed = Math.min(blockColumnCount, columnCount - firstColumn);
+            for (int k = 0; k < blockColumnUsed; k++) {
+                int offset = k * size;
+                if (rhsPositions == null) {
+                    values.get((firstColumn + k) * n, work, offset, n);
+                } else {
+                    values.get((firstColumn + k) * n, column, 0, n);
+                    Arrays.fill(work, offset, offset + size, 0); // dead slots of a mapping
+                    for (int i = 0; i < n; i++) {
+                        work[offset + rhsPositions[i]] = column[i];
+                    }
+                }
+            }
+            decomposition.solve(work, blockColumnUsed, transposed);
+            for (int k = 0; k < blockColumnUsed; k++) {
+                int offset = k * size;
+                if (solutionPositions == null) {
+                    values.put((firstColumn + k) * n, work, offset, n);
+                } else {
+                    for (int i = 0; i < n; i++) {
+                        column[i] = work[offset + solutionPositions[i]];
+                    }
+                    values.put((firstColumn + k) * n, column, 0, n);
                 }
             }
         }

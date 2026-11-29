@@ -26,6 +26,7 @@ import com.powsybl.openloadflow.ac.AcloadFlowEngine;
 import com.powsybl.openloadflow.ac.equations.*;
 import com.powsybl.openloadflow.ac.solver.AcSolverStatus;
 import com.powsybl.openloadflow.equations.Derivable;
+import com.powsybl.openloadflow.equations.JacobianMatrix;
 import com.powsybl.openloadflow.equations.Variable;
 import com.powsybl.openloadflow.graph.GraphConnectivityFactory;
 import com.powsybl.openloadflow.lf.outerloop.OuterLoopStatus;
@@ -233,13 +234,187 @@ public class AcSensitivityAnalysis extends AbstractSensitivityAnalysis<AcVariabl
         // we make the assumption that we ran a loadflow before, and thus this jacobian is the right one
 
         // solve system
-        DenseMatrix factorsStates = initFactorsRhs(context.getEquationSystem(), factorGroups, participationByBus); // this is the rhs for the moment
-        describeSvcPilotFactorsRhs(factorGroups, context).forEach((col, column) -> column.writeInto(factorsStates, col));
-        context.getJacobianMatrix().solveTransposed(factorsStates);
+        DenseMatrix factorsStates = solveFactorsStates(context, factorGroups, participationByBus, lfFactors);
         setFunctionReferences(lfFactors);
 
         // calculate sensitivity values
         calculateSensitivityValues(lfFactors, factorGroups, factorsStates, contingencyIndex, operatorStrategyIndex, resultWriter);
+    }
+
+    /**
+     * Smallest number of non-zeros shared by the right-hand sides of several factor groups (the slack participation
+     * of active power injections under distributed slack) for this common part to be solved once (superposition).
+     */
+    private static final int MIN_SHARED_RHS_NON_ZEROS = 8;
+
+    /**
+     * States of the factor groups: the solution of {@code J^T x = dF/dp} for each group, the right-hand side of the
+     * group in its column.
+     * <p>
+     * When the LU decomposition supports selected solves (design decision D55, block LU solver), only the rows read by
+     * the given factors (the variables of their function terms) are computed, from sparse right-hand sides: the
+     * forward solve runs on the paths of the non-zeros of each column and the backward solve on the paths of the read
+     * rows only. The part common to several columns (the slack participation of active power injections: the same
+     * entries, first in each column) is solved once and added to each of them (superposition: the same values up to
+     * rounding). The other rows of the returned states are zero. The requested rows of the solutions are held in an
+     * array before being written into the states (at most as large as the states). Otherwise the whole matrix is
+     * solved, as before.
+     */
+    private DenseMatrix solveFactorsStates(AcLoadFlowContext context, SensitivityFactorGroupList<AcVariableType, AcEquationType> factorGroups,
+                                           Map<LfBus, Double> participationByBus, Collection<LfSensitivityFactor<AcVariableType, AcEquationType>> readingFactors) {
+        JacobianMatrix<AcVariableType, AcEquationType> j = context.getJacobianMatrix();
+        if (!j.supportsSelectedSolves()) {
+            DenseMatrix factorsStates = initFactorsRhs(context.getEquationSystem(), factorGroups, participationByBus); // this is the rhs for the moment
+            describeSvcPilotFactorsRhs(factorGroups, context).forEach((col, column) -> column.writeInto(factorsStates, col));
+            j.solveTransposed(factorsStates);
+            return factorsStates;
+        }
+        int n = context.getEquationSystem().getIndex().getColumnCount();
+        int groupCount = factorGroups.getList().size();
+        checkFactorsGroupCount(n, groupCount);
+        // right-hand side of each group, as non-zeros
+        List<List<RhsColumn>> parts = new ArrayList<>(Collections.nCopies(groupCount, null));
+        for (SensitivityFactorGroup<AcVariableType, AcEquationType> factorGroup : factorGroups.getList()) {
+            parts.set(factorGroup.getIndex(), new ArrayList<>(List.of(factorGroup.describeRhs(participationByBus))));
+        }
+        describeSvcPilotFactorsRhs(factorGroups, context).forEach((col, column) -> parts.get(col).add(column));
+        int[][] rows = new int[groupCount][];
+        double[][] values = new double[groupCount][];
+        for (int g = 0; g < groupCount; g++) {
+            flatten(parts.get(g), g, rows, values);
+        }
+        int sharedLength = sharedPrefixLength(rows, values);
+
+        // rows read by the factors
+        boolean[] read = new boolean[n];
+        int outCount = 0;
+        int[] outRows = new int[n];
+        for (LfSensitivityFactor<AcVariableType, AcEquationType> factor : readingFactors) {
+            // the factors whose sensitivity calculateSensitivityValues computes from the states
+            if (factor.getStatus() != LfSensitivityFactor.Status.VALID || factor.getSensitivityValuePredefinedResult() != null) {
+                continue;
+            }
+            Derivable<AcVariableType> term = factor.getFunctionEquationTerm();
+            if (!term.isActive()) {
+                continue;
+            }
+            for (Variable<AcVariableType> variable : term.getVariables()) {
+                int row = variable.getRow();
+                if (row >= 0 && row < n && !read[row]) {
+                    read[row] = true;
+                    outRows[outCount++] = row;
+                }
+            }
+        }
+
+        // the shared part first (if any), then the own part of each column
+        int columnCount = groupCount + (sharedLength > 0 ? 1 : 0);
+        boolean[] shared = new boolean[groupCount];
+        int[] rhsStart = new int[columnCount + 1];
+        int nonZeroCount = sharedLength;
+        int first = sharedLength > 0 ? firstSharing(rows) : -1;
+        for (int g = 0; g < groupCount; g++) {
+            shared[g] = sharedLength > 0 && hasPrefix(rows[g], values[g], rows[first], values[first], sharedLength);
+            nonZeroCount += rows[g].length - (shared[g] ? sharedLength : 0);
+        }
+        int[] rhsIndex = new int[nonZeroCount];
+        double[] rhsValue = new double[nonZeroCount];
+        int q = 0;
+        int c = 0;
+        if (sharedLength > 0) {
+            System.arraycopy(rows[first], 0, rhsIndex, 0, sharedLength);
+            System.arraycopy(values[first], 0, rhsValue, 0, sharedLength);
+            q = sharedLength;
+            rhsStart[++c] = q;
+        }
+        for (int g = 0; g < groupCount; g++) {
+            int from = shared[g] ? sharedLength : 0;
+            int length = rows[g].length - from;
+            System.arraycopy(rows[g], from, rhsIndex, q, length);
+            System.arraycopy(values[g], from, rhsValue, q, length);
+            q += length;
+            rhsStart[++c] = q;
+        }
+        double[] out = new double[columnCount * outCount];
+        j.solveTransposedSelected(rhsStart, rhsIndex, rhsValue, columnCount, outRows, outCount, out);
+
+        DenseMatrix factorsStates = new DenseMatrix(n, groupCount);
+        int ownOffset = sharedLength > 0 ? outCount : 0;
+        for (int g = 0; g < groupCount; g++) {
+            for (int k = 0; k < outCount; k++) {
+                double value = out[ownOffset + g * outCount + k];
+                factorsStates.set(outRows[k], g, shared[g] ? value + out[k] : value);
+            }
+        }
+        return factorsStates;
+    }
+
+    /** Non-zeros of the parts of a right-hand side, concatenated (repeated rows are summed by the solve). */
+    private static void flatten(List<RhsColumn> columnParts, int g, int[][] rows, double[][] values) {
+        int count = 0;
+        for (RhsColumn part : columnParts) {
+            count += part instanceof RhsColumn.Entries entries ? entries.rows().length : 1;
+        }
+        rows[g] = new int[count];
+        values[g] = new double[count];
+        int k = 0;
+        for (RhsColumn part : columnParts) {
+            if (part instanceof RhsColumn.Entries entries) {
+                System.arraycopy(entries.rows(), 0, rows[g], k, entries.rows().length);
+                System.arraycopy(entries.values(), 0, values[g], k, entries.values().length);
+                k += entries.rows().length;
+            } else if (part instanceof RhsColumn.OneHot oneHot) {
+                rows[g][k] = oneHot.row();
+                values[g][k++] = oneHot.scale();
+            }
+        }
+    }
+
+    /**
+     * Length of the first non-zeros common to at least two right-hand sides, bitwise, and to every right-hand side that
+     * starts with them (at least {@link #MIN_SHARED_RHS_NON_ZEROS}), or 0 if none.
+     */
+    static int sharedPrefixLength(int[][] rows, double[][] values) {
+        int first = -1;
+        int length = Integer.MAX_VALUE;
+        int sharing = 0;
+        for (int g = 0; g < rows.length; g++) {
+            if (rows[g].length < MIN_SHARED_RHS_NON_ZEROS) {
+                continue;
+            }
+            if (first == -1) {
+                first = g;
+                continue;
+            }
+            int common = commonPrefixLength(rows[first], values[first], rows[g], values[g]);
+            if (common >= MIN_SHARED_RHS_NON_ZEROS) {
+                length = Math.min(length, common);
+                sharing++;
+            }
+        }
+        return sharing > 0 ? length : 0;
+    }
+
+    /** The right-hand side the shared part is taken from: the first one with enough non-zeros, as in {@link #sharedPrefixLength}. */
+    static int firstSharing(int[][] rows) {
+        int g = 0;
+        while (rows[g].length < MIN_SHARED_RHS_NON_ZEROS) {
+            g++;
+        }
+        return g;
+    }
+
+    static boolean hasPrefix(int[] rows, double[] values, int[] prefixRows, double[] prefixValues, int length) {
+        return rows.length >= length && commonPrefixLength(rows, values, prefixRows, prefixValues) >= length;
+    }
+
+    private static int commonPrefixLength(int[] rows1, double[] values1, int[] rows2, double[] values2) {
+        int k = 0;
+        int max = Math.min(rows1.length, rows2.length);
+        while (k < max && rows1[k] == rows2[k] && Double.doubleToRawLongBits(values1[k]) == Double.doubleToRawLongBits(values2[k])) {
+            k++;
+        }
+        return k;
     }
 
     /**
@@ -875,11 +1050,8 @@ public class AcSensitivityAnalysis extends AbstractSensitivityAnalysis<AcVariabl
             // we make the assumption that we ran a loadflow before, and thus this jacobian is the right one
 
             // initialize right hand side from valid factors
-            DenseMatrix factorsStates = initFactorsRhs(context.getEquationSystem(), factorGroups, slackParticipationByBus); // this is the rhs for the moment
-            describeSvcPilotFactorsRhs(factorGroups, context).forEach((col, column) -> column.writeInto(factorsStates, col));
-
-            // solve system
-            context.getJacobianMatrix().solveTransposed(factorsStates);
+            // and solve the system (the states are also reused for the contingencies without impact: rows read by all the factors)
+            DenseMatrix factorsStates = solveFactorsStates(context, factorGroups, slackParticipationByBus, allLfFactors);
 
             OpenLoadFlowParameters contingencylfParametersExt = applyGenericContingencyParameters(context, lfParameters, lfParametersExt,
                     sensitivityAnalysisParametersExt.isStartWithFrozenACEmulation());

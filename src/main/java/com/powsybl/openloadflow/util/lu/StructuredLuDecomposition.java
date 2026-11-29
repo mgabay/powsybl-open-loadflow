@@ -44,6 +44,38 @@ public interface StructuredLuDecomposition extends LUDecomposition {
     void factorizeReference();
 
     /**
+     * Solves for several right-hand sides at once, stored column-major in an array (the right-hand side of column
+     * {@code k} at indexes {@code k * n} to {@code k * n + n - 1}, {@code n} being the order of the matrix), replaced by
+     * the solutions: the same results as {@link #solve(com.powsybl.math.matrix.DenseMatrix)} and
+     * {@link #solveTransposed(com.powsybl.math.matrix.DenseMatrix)}, without copy.
+     *
+     * @param columns the right-hand sides
+     * @param columnCount the number of right-hand sides
+     * @param transposed whether to solve with the transposed matrix
+     * @throws com.powsybl.math.matrix.MatrixException if there is no valid factorization or the array is too short
+     */
+    void solve(double[] columns, int columnCount, boolean transposed);
+
+    /**
+     * Solves for several sparse right-hand sides and returns selected entries of the solutions only (design decision
+     * D55): only the parts of the factors on the paths from the non-zeros and from the requested entries are used, the
+     * other entries of the solutions are not computed. The requested entries are bitwise those of a dense solve.
+     *
+     * @param rhsStart start of each right-hand side in {@code rhsIndex} and {@code rhsValue}, {@code rhsColumns + 1}
+     *                 values
+     * @param rhsIndex indices of the non-zeros (duplicates summed), in the numbering of the matrix
+     * @param rhsValue values of the non-zeros
+     * @param rhsColumns number of right-hand sides
+     * @param outIndex indices of the requested entries of each solution
+     * @param outCount number of requested entries
+     * @param out receives entry {@code outIndex[k]} of solution {@code r} at {@code out[r * outCount + k]}
+     * @param transposed whether to solve with the transposed matrix
+     * @throws com.powsybl.math.matrix.MatrixException if there is no valid factorization or an argument is invalid
+     */
+    void solveSparse(int[] rhsStart, int[] rhsIndex, double[] rhsValue, int rhsColumns, int[] outIndex, int outCount, double[] out,
+                     boolean transposed);
+
+    /**
      * Returns the operation counters of the decomposition (factorizations by kind, solves, refinements).
      */
     LuCounters getCounters();
